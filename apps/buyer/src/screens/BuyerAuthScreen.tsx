@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -10,137 +11,201 @@ import {
   View,
 } from 'react-native';
 import {
+  AlertCircle,
   ArrowRight,
-  Check,
   CheckCircle2,
+  Eye,
+  EyeOff,
+  Lock,
+  Mail,
   MapPin,
   Phone,
-  ShieldCheck,
-  Smartphone,
   Store,
   User,
 } from 'lucide-react-native';
 import {
+  AuthActionResult,
+  AuthMode,
   BUYER_COLORS,
   BUYER_TRANSLATIONS,
   buyerCardShadow,
   Language,
+  SignInInput,
+  SignUpInput,
   useLiveLocation,
 } from '@krishi/shared';
 
 type BuyerAuthScreenProps = {
   lang: Language;
+  isConfigured: boolean;
+  submitting: boolean;
+  authError: string | null;
+  authNotice: string | null;
   onChangeLang: (lang: Language) => void;
-  onAuthenticated: () => void;
-};
-
-const SIM_DEFAULT = {
-  number: '01712345678',
-  displayBn: '+880 ১৭১২-৩৪৫৬৭৮',
-  displayEn: '+880 1712-345678',
-  carrierBn: 'সিম ১ • গ্রামীণফোন',
-  carrierEn: 'SIM 1 • Grameenphone',
+  onSignIn: (input: SignInInput) => Promise<AuthActionResult>;
+  onSignUp: (input: SignUpInput) => Promise<AuthActionResult>;
+  onClearFeedback: () => void;
 };
 
 const AUTH_COPY = {
   bn: {
     badge: 'দোকান সাইন-ইন ও নিবন্ধন',
-    title: 'আপনার দোকান চালু করুন',
-    subtitle: 'সরাসরি কৃষকের কাছ থেকে পাইকারি দামে পণ্য কিনতে সাইন ইন করুন।',
+    loginTab: 'লগ ইন',
+    signupTab: 'নতুন অ্যাকাউন্ট',
+    loginTitle: 'আপনার দোকানে লগ ইন করুন',
+    signupTitle: 'নতুন দোকান অ্যাকাউন্ট খুলুন',
+    loginSubtitle:
+      'সরাসরি কৃষকের কাছ থেকে পাইকারি দামে পণ্য অর্ডার করতে ইমেইল ও পাসওয়ার্ড দিন।',
+    signupSubtitle:
+      'আপনার দোকান ও মালিকের তথ্য দিয়ে নতুন ক্রেতা অ্যাকাউন্ট তৈরি করুন।',
     locationDetecting: 'দোকানের অবস্থান শনাক্ত হচ্ছে...',
     locationTracking: 'লাইভ জিপিএস ট্র্যাকিং চালু',
     shopLabel: 'দোকানের নাম',
     shopPlaceholder: 'যেমন: সবুজ বাজার স্টোর',
-    ownerLabel: 'আপনার নাম',
+    ownerLabel: 'মালিকের নাম',
     ownerPlaceholder: 'যেমন: আরিফ হোসেন',
-    phoneLabel: 'মোবাইল নম্বর',
-    simBadge: 'বর্তমান সিম (ডিফল্ট)',
-    useOtherNumber: 'অন্য নম্বর ব্যবহার করুন',
-    useCurrentSim: 'বর্তমান সিম ব্যবহার করুন',
+    phoneLabel: 'মোবাইল নম্বর (ঐচ্ছিক)',
     phonePlaceholder: '017XXXXXXXX',
-    sendOtp: 'ভেরিফিকেশন কোড পাঠান',
-    demoBypass: 'ডেমো দোকান দিয়ে দেখুন',
-    otpTitle: 'মোবাইল যাচাই করুন',
-    otpSub: (phone: string) => `${phone} নম্বরে পাঠানো ৪ সংখ্যার কোড দিন`,
-    otpLabel: '৪ সংখ্যার ওটিপি কোড',
-    otpHint: 'ডেমো কোড: ১২৩৪',
-    fillDemo: 'ডেমো কোড দিন',
-    verifyBtn: 'যাচাই করে প্রবেশ করুন',
-    editBtn: 'নম্বর পরিবর্তন করুন',
-    errorPhone: 'সঠিক মোবাইল নম্বর দিন (কমপক্ষে ১১ ডিজিট)',
-    errorOtp: '৪ সংখ্যার কোড দিন',
+    emailLabel: 'ইমেইল ঠিকানা',
+    emailPlaceholder: 'shop@example.com',
+    passwordLabel: 'পাসওয়ার্ড',
+    passwordPlaceholder: 'কমপক্ষে ৬ অক্ষর',
+    confirmLabel: 'পাসওয়ার্ড নিশ্চিত করুন',
+    confirmPlaceholder: 'আবার পাসওয়ার্ড দিন',
+    loginBtn: 'লগ ইন করুন',
+    signupBtn: 'দোকান অ্যাকাউন্ট তৈরি করুন',
+    switchToSignup: 'অ্যাকাউন্ট নেই? নতুন দোকান নিবন্ধন করুন',
+    switchToLogin: 'আগে থেকেই অ্যাকাউন্ট আছে? লগ ইন করুন',
+    configMissing:
+      'Supabase কনফিগার করা হয়নি। EXPO_PUBLIC_SUPABASE_URL এবং EXPO_PUBLIC_SUPABASE_ANON_KEY সেট করুন।',
+    errorShop: 'অনুগ্রহ করে দোকানের নাম লিখুন।',
+    errorOwner: 'অনুগ্রহ করে আপনার নাম লিখুন।',
+    errorEmail: 'সঠিক ইমেইল ঠিকানা দিন।',
+    errorPassword: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।',
+    errorMismatch: 'পাসওয়ার্ড দুটি মিলছে না।',
   },
   en: {
     badge: 'Store Sign In & Onboarding',
-    title: 'Set up your store',
-    subtitle: 'Sign in to source fresh produce directly from farmers at wholesale rates.',
+    loginTab: 'Log In',
+    signupTab: 'Sign Up',
+    loginTitle: 'Log in to your store',
+    signupTitle: 'Create your store account',
+    loginSubtitle:
+      'Sign in with your email and password to source fresh produce directly from farmers.',
+    signupSubtitle:
+      'Register your shop details to start ordering fresh produce at wholesale rates.',
     locationDetecting: 'Detecting store location...',
     locationTracking: 'Live GPS tracking active',
     shopLabel: 'Shop Name',
     shopPlaceholder: 'e.g. Sabuj Bazar Store',
     ownerLabel: 'Owner Name',
     ownerPlaceholder: 'e.g. Arif Hossain',
-    phoneLabel: 'Mobile Number',
-    simBadge: 'Current SIM (Default)',
-    useOtherNumber: 'Use another number',
-    useCurrentSim: 'Use current SIM',
+    phoneLabel: 'Mobile Number (Optional)',
     phonePlaceholder: '017XXXXXXXX',
-    sendOtp: 'Send Verification Code',
-    demoBypass: 'Continue with demo store',
-    otpTitle: 'Verify your number',
-    otpSub: (phone: string) => `Enter the 4-digit code sent to ${phone}`,
-    otpLabel: '4-digit OTP Code',
-    otpHint: 'Demo code: 1234',
-    fillDemo: 'Use demo code',
-    verifyBtn: 'Verify & Enter Store',
-    editBtn: 'Edit details',
-    errorPhone: 'Please enter a valid 11-digit mobile number',
-    errorOtp: 'Please enter a 4-digit code',
+    emailLabel: 'Email Address',
+    emailPlaceholder: 'shop@example.com',
+    passwordLabel: 'Password',
+    passwordPlaceholder: 'At least 6 characters',
+    confirmLabel: 'Confirm Password',
+    confirmPlaceholder: 'Re-enter your password',
+    loginBtn: 'Log In',
+    signupBtn: 'Create Store Account',
+    switchToSignup: "Don't have an account? Sign up",
+    switchToLogin: 'Already have an account? Log in',
+    configMissing:
+      'Supabase is not configured. Set EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_ANON_KEY.',
+    errorShop: 'Please enter your shop name.',
+    errorOwner: 'Please enter the owner name.',
+    errorEmail: 'Please enter a valid email address.',
+    errorPassword: 'Password must be at least 6 characters.',
+    errorMismatch: 'Passwords do not match.',
   },
 } as const;
 
 export function BuyerAuthScreen({
   lang,
+  isConfigured,
+  submitting,
+  authError,
+  authNotice,
   onChangeLang,
-  onAuthenticated,
+  onSignIn,
+  onSignUp,
+  onClearFeedback,
 }: BuyerAuthScreenProps) {
   const b = BUYER_TRANSLATIONS[lang];
   const copy = AUTH_COPY[lang];
   const location = useLiveLocation('buyer', lang);
 
-  const [step, setStep] = useState<'details' | 'otp'>('details');
-  const [shopName, setShopName] = useState(
-    lang === 'bn' ? 'সবুজ বাজার স্টোর' : 'Sabuj Bazar Store'
-  );
-  const [ownerName, setOwnerName] = useState(
-    lang === 'bn' ? 'আরিফ হোসেন' : 'Arif Hossain'
-  );
-  const [useSim, setUseSim] = useState(true);
-  const [customPhone, setCustomPhone] = useState('');
-  const [otp, setOtp] = useState('1234');
-  const [error, setError] = useState<string | null>(null);
+  const [mode, setMode] = useState<AuthMode>('login');
+  const [shopName, setShopName] = useState('');
+  const [ownerName, setOwnerName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
 
-  const activePhone = useSim ? SIM_DEFAULT.number : customPhone;
-
-  const handleSendOtp = () => {
-    const digits = activePhone.replace(/\D/g, '');
-    if (digits.length < 10) {
-      setError(copy.errorPhone);
-      return;
-    }
-    setError(null);
-    setStep('otp');
+  const switchMode = (nextMode: AuthMode) => {
+    if (nextMode === mode) return;
+    setMode(nextMode);
+    setLocalError(null);
+    onClearFeedback();
   };
 
-  const handleVerify = () => {
-    const digits = otp.replace(/\D/g, '');
-    if (digits.length < 4) {
-      setError(copy.errorOtp);
+  const handleSubmit = async () => {
+    setLocalError(null);
+    onClearFeedback();
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setLocalError(copy.errorEmail);
       return;
     }
-    setError(null);
-    onAuthenticated();
+    if (password.length < 6) {
+      setLocalError(copy.errorPassword);
+      return;
+    }
+
+    if (mode === 'signup') {
+      if (!shopName.trim()) {
+        setLocalError(copy.errorShop);
+        return;
+      }
+      if (!ownerName.trim()) {
+        setLocalError(copy.errorOwner);
+        return;
+      }
+      if (password !== confirmPassword) {
+        setLocalError(copy.errorMismatch);
+        return;
+      }
+
+      const result = await onSignUp({
+        email: trimmedEmail,
+        password,
+        fullName: ownerName.trim(),
+        shopName: shopName.trim(),
+        phone: phone.trim() || undefined,
+        locationArea: location.areaLabel,
+      });
+
+      if (result.ok && result.needsEmailConfirmation) {
+        setPassword('');
+        setConfirmPassword('');
+        setMode('login');
+      }
+      return;
+    }
+
+    await onSignIn({
+      email: trimmedEmail,
+      password,
+    });
   };
+
+  const displayError = localError ?? authError;
 
   return (
     <KeyboardAvoidingView
@@ -183,10 +248,10 @@ export function BuyerAuthScreen({
             <Text style={styles.badgeText}>{copy.badge}</Text>
           </View>
           <Text style={styles.title}>
-            {step === 'details' ? copy.title : copy.otpTitle}
+            {mode === 'login' ? copy.loginTitle : copy.signupTitle}
           </Text>
           <Text style={styles.subtitle}>
-            {step === 'details' ? copy.subtitle : copy.otpSub(`+880 ${activePhone}`)}
+            {mode === 'login' ? copy.loginSubtitle : copy.signupSubtitle}
           </Text>
         </View>
 
@@ -202,160 +267,198 @@ export function BuyerAuthScreen({
           </View>
         </View>
 
-        {step === 'details' ? (
-          <View style={styles.formCard}>
-            <View style={styles.fieldGroup}>
-              <Text style={styles.label}>{copy.shopLabel}</Text>
-              <View style={styles.inputRow}>
-                <Store color={BUYER_COLORS.textMuted} size={18} strokeWidth={2} />
-                <TextInput
-                  style={styles.input}
-                  value={shopName}
-                  onChangeText={setShopName}
-                  placeholder={copy.shopPlaceholder}
-                  placeholderTextColor={BUYER_COLORS.textMuted}
-                />
-              </View>
-            </View>
+        {/* Log In / Sign Up Mode Switcher */}
+        <View style={styles.modeBar}>
+          <TouchableOpacity
+            activeOpacity={0.85}
+            style={[styles.modeBtn, mode === 'login' && styles.modeBtnActive]}
+            onPress={() => switchMode('login')}
+          >
+            <Text style={[styles.modeText, mode === 'login' && styles.modeTextActive]}>
+              {copy.loginTab}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            activeOpacity={0.85}
+            style={[styles.modeBtn, mode === 'signup' && styles.modeBtnActive]}
+            onPress={() => switchMode('signup')}
+          >
+            <Text style={[styles.modeText, mode === 'signup' && styles.modeTextActive]}>
+              {copy.signupTab}
+            </Text>
+          </TouchableOpacity>
+        </View>
 
-            <View style={styles.fieldGroup}>
-              <Text style={styles.label}>{copy.ownerLabel}</Text>
-              <View style={styles.inputRow}>
-                <User color={BUYER_COLORS.textMuted} size={18} strokeWidth={2} />
-                <TextInput
-                  style={styles.input}
-                  value={ownerName}
-                  onChangeText={setOwnerName}
-                  placeholder={copy.ownerPlaceholder}
-                  placeholderTextColor={BUYER_COLORS.textMuted}
-                />
-              </View>
-            </View>
+        {!isConfigured ? (
+          <View style={styles.errorBanner}>
+            <AlertCircle color={BUYER_COLORS.danger} size={18} strokeWidth={2.2} />
+            <Text style={styles.errorBannerText}>{copy.configMissing}</Text>
+          </View>
+        ) : null}
 
-            <View style={styles.fieldGroup}>
-              <View style={styles.labelRow}>
-                <Text style={styles.label}>{copy.phoneLabel}</Text>
-                <TouchableOpacity
-                  activeOpacity={0.75}
-                  onPress={() => {
-                    setError(null);
-                    setUseSim((prev) => !prev);
-                  }}
-                >
-                  <Text style={styles.switchNumText}>
-                    {useSim ? copy.useOtherNumber : copy.useCurrentSim}
-                  </Text>
-                </TouchableOpacity>
-              </View>
+        {authNotice ? (
+          <View style={styles.noticeBanner}>
+            <CheckCircle2 color={BUYER_COLORS.navy} size={18} strokeWidth={2.2} />
+            <Text style={styles.noticeBannerText}>{authNotice}</Text>
+          </View>
+        ) : null}
 
-              {useSim ? (
-                <TouchableOpacity
-                  activeOpacity={0.9}
-                  style={styles.simCard}
-                  onPress={() => setUseSim(true)}
-                >
-                  <View style={styles.simIconWrap}>
-                    <Smartphone color={BUYER_COLORS.navy} size={18} strokeWidth={2.2} />
-                  </View>
-                  <View style={styles.simInfo}>
-                    <Text style={styles.simBadge}>{copy.simBadge}</Text>
-                    <Text style={styles.simNumber}>
-                      {lang === 'bn' ? SIM_DEFAULT.displayBn : SIM_DEFAULT.displayEn}
-                    </Text>
-                    <Text style={styles.simCarrier}>
-                      {lang === 'bn' ? SIM_DEFAULT.carrierBn : SIM_DEFAULT.carrierEn}
-                    </Text>
-                  </View>
-                  <View style={styles.simCheck}>
-                    <Check color={BUYER_COLORS.white} size={14} strokeWidth={2.8} />
-                  </View>
-                </TouchableOpacity>
-              ) : (
+        <View style={styles.formCard}>
+          {mode === 'signup' ? (
+            <>
+              <View style={styles.fieldGroup}>
+                <Text style={styles.label}>{copy.shopLabel}</Text>
                 <View style={styles.inputRow}>
-                  <Phone color={BUYER_COLORS.textMuted} size={18} strokeWidth={2} />
-                  <Text style={styles.prefix}>+880</Text>
+                  <Store color={BUYER_COLORS.textMuted} size={18} strokeWidth={2} />
                   <TextInput
                     style={styles.input}
-                    value={customPhone}
-                    onChangeText={setCustomPhone}
+                    value={shopName}
+                    onChangeText={setShopName}
+                    placeholder={copy.shopPlaceholder}
+                    placeholderTextColor={BUYER_COLORS.textMuted}
+                    editable={!submitting}
+                  />
+                </View>
+              </View>
+
+              <View style={styles.fieldGroup}>
+                <Text style={styles.label}>{copy.ownerLabel}</Text>
+                <View style={styles.inputRow}>
+                  <User color={BUYER_COLORS.textMuted} size={18} strokeWidth={2} />
+                  <TextInput
+                    style={styles.input}
+                    value={ownerName}
+                    onChangeText={setOwnerName}
+                    placeholder={copy.ownerPlaceholder}
+                    placeholderTextColor={BUYER_COLORS.textMuted}
+                    autoCapitalize="words"
+                    editable={!submitting}
+                  />
+                </View>
+              </View>
+
+              <View style={styles.fieldGroup}>
+                <Text style={styles.label}>{copy.phoneLabel}</Text>
+                <View style={styles.inputRow}>
+                  <Phone color={BUYER_COLORS.textMuted} size={18} strokeWidth={2} />
+                  <TextInput
+                    style={styles.input}
+                    value={phone}
+                    onChangeText={setPhone}
                     keyboardType="phone-pad"
                     placeholder={copy.phonePlaceholder}
                     placeholderTextColor={BUYER_COLORS.textMuted}
-                    maxLength={14}
-                    autoFocus
+                    editable={!submitting}
                   />
                 </View>
-              )}
-            </View>
+              </View>
+            </>
+          ) : null}
 
-            {error ? <Text style={styles.errorText}>{error}</Text> : null}
-
-            <TouchableOpacity
-              activeOpacity={0.86}
-              style={styles.primaryBtn}
-              onPress={handleSendOtp}
-            >
-              <Text style={styles.primaryBtnText}>{copy.sendOtp}</Text>
-              <ArrowRight color={BUYER_COLORS.white} size={18} strokeWidth={2.4} />
-            </TouchableOpacity>
-          </View>
-        ) : (
-          <View style={styles.formCard}>
-            <View style={styles.otpInfoBanner}>
-              <ShieldCheck color={BUYER_COLORS.navy} size={20} strokeWidth={2.2} />
-              <Text style={styles.otpInfoText}>{copy.otpHint}</Text>
-              <TouchableOpacity
-                activeOpacity={0.8}
-                style={styles.fillDemoBtn}
-                onPress={() => setOtp('1234')}
-              >
-                <Text style={styles.fillDemoText}>{copy.fillDemo}</Text>
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.fieldGroup}>
-              <Text style={styles.label}>{copy.otpLabel}</Text>
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>{copy.emailLabel}</Text>
+            <View style={styles.inputRow}>
+              <Mail color={BUYER_COLORS.textMuted} size={18} strokeWidth={2} />
               <TextInput
-                style={styles.otpInput}
-                value={otp}
-                onChangeText={setOtp}
-                keyboardType="number-pad"
-                maxLength={4}
-                placeholder="••••"
+                style={styles.input}
+                value={email}
+                onChangeText={setEmail}
+                placeholder={copy.emailPlaceholder}
                 placeholderTextColor={BUYER_COLORS.textMuted}
+                keyboardType="email-address"
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="email"
+                editable={!submitting}
               />
             </View>
-
-            {error ? <Text style={styles.errorText}>{error}</Text> : null}
-
-            <TouchableOpacity
-              activeOpacity={0.86}
-              style={styles.primaryBtn}
-              onPress={handleVerify}
-            >
-              <CheckCircle2 color={BUYER_COLORS.white} size={18} strokeWidth={2.4} />
-              <Text style={styles.primaryBtnText}>{copy.verifyBtn}</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              activeOpacity={0.75}
-              style={styles.secondaryBtn}
-              onPress={() => {
-                setError(null);
-                setStep('details');
-              }}
-            >
-              <Text style={styles.secondaryBtnText}>{copy.editBtn}</Text>
-            </TouchableOpacity>
           </View>
-        )}
+
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>{copy.passwordLabel}</Text>
+            <View style={styles.inputRow}>
+              <Lock color={BUYER_COLORS.textMuted} size={18} strokeWidth={2} />
+              <TextInput
+                style={styles.input}
+                value={password}
+                onChangeText={setPassword}
+                placeholder={copy.passwordPlaceholder}
+                placeholderTextColor={BUYER_COLORS.textMuted}
+                secureTextEntry={!showPassword}
+                autoCapitalize="none"
+                autoCorrect={false}
+                editable={!submitting}
+              />
+              <TouchableOpacity
+                activeOpacity={0.7}
+                onPress={() => setShowPassword((prev) => !prev)}
+              >
+                {showPassword ? (
+                  <EyeOff color={BUYER_COLORS.textMuted} size={18} strokeWidth={2} />
+                ) : (
+                  <Eye color={BUYER_COLORS.textMuted} size={18} strokeWidth={2} />
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {mode === 'signup' ? (
+            <View style={styles.fieldGroup}>
+              <Text style={styles.label}>{copy.confirmLabel}</Text>
+              <View style={styles.inputRow}>
+                <Lock color={BUYER_COLORS.textMuted} size={18} strokeWidth={2} />
+                <TextInput
+                  style={styles.input}
+                  value={confirmPassword}
+                  onChangeText={setConfirmPassword}
+                  placeholder={copy.confirmPlaceholder}
+                  placeholderTextColor={BUYER_COLORS.textMuted}
+                  secureTextEntry={!showPassword}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  editable={!submitting}
+                />
+              </View>
+            </View>
+          ) : null}
+
+          {displayError ? (
+            <View style={styles.inlineError}>
+              <AlertCircle color={BUYER_COLORS.danger} size={16} strokeWidth={2.2} />
+              <Text style={styles.errorText}>{displayError}</Text>
+            </View>
+          ) : null}
+
+          <TouchableOpacity
+            activeOpacity={0.86}
+            style={[
+              styles.primaryBtn,
+              (submitting || !isConfigured) && styles.primaryBtnDisabled,
+            ]}
+            disabled={submitting || !isConfigured}
+            onPress={() => void handleSubmit()}
+          >
+            {submitting ? (
+              <ActivityIndicator color={BUYER_COLORS.white} size="small" />
+            ) : (
+              <>
+                <Text style={styles.primaryBtnText}>
+                  {mode === 'login' ? copy.loginBtn : copy.signupBtn}
+                </Text>
+                <ArrowRight color={BUYER_COLORS.white} size={18} strokeWidth={2.4} />
+              </>
+            )}
+          </TouchableOpacity>
+        </View>
 
         <TouchableOpacity
           activeOpacity={0.75}
-          style={styles.skipWrap}
-          onPress={onAuthenticated}
+          style={styles.switchWrap}
+          onPress={() => switchMode(mode === 'login' ? 'signup' : 'login')}
         >
-          <Text style={styles.skipText}>{copy.demoBypass}</Text>
+          <Text style={styles.switchText}>
+            {mode === 'login' ? copy.switchToSignup : copy.switchToLogin}
+          </Text>
         </TouchableOpacity>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -433,7 +536,7 @@ const styles = StyleSheet.create({
     color: BUYER_COLORS.navy,
   },
   title: {
-    fontSize: 25,
+    fontSize: 24,
     fontWeight: '800',
     color: BUYER_COLORS.navy,
     letterSpacing: -0.4,
@@ -478,78 +581,84 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: BUYER_COLORS.textSecondary,
   },
+  modeBar: {
+    flexDirection: 'row',
+    backgroundColor: BUYER_COLORS.surfaceMuted,
+    borderRadius: 16,
+    padding: 4,
+    gap: 4,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.border,
+  },
+  modeBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeBtnActive: {
+    backgroundColor: BUYER_COLORS.navy,
+  },
+  modeText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.textSecondary,
+  },
+  modeTextActive: {
+    color: BUYER_COLORS.white,
+    fontWeight: '800',
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: BUYER_COLORS.dangerSoft,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.peachBorder,
+    borderRadius: 14,
+    padding: 12,
+  },
+  errorBannerText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.danger,
+    lineHeight: 18,
+  },
+  noticeBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: BUYER_COLORS.surfaceTint,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.borderStrong,
+    borderRadius: 14,
+    padding: 12,
+  },
+  noticeBannerText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '700',
+    color: BUYER_COLORS.navy,
+    lineHeight: 19,
+  },
   formCard: {
     backgroundColor: BUYER_COLORS.surface,
     borderRadius: 22,
     padding: 18,
     borderWidth: 1,
     borderColor: BUYER_COLORS.border,
-    gap: 14,
+    gap: 13,
     ...buyerCardShadow,
   },
   fieldGroup: {
     gap: 6,
   },
-  labelRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
   label: {
     fontSize: 12.5,
     fontWeight: '700',
     color: BUYER_COLORS.textSecondary,
-  },
-  switchNumText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: BUYER_COLORS.navy,
-    textDecorationLine: 'underline',
-  },
-  simCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: BUYER_COLORS.surfaceTint,
-    borderWidth: 1.5,
-    borderColor: BUYER_COLORS.navy,
-    borderRadius: 16,
-    padding: 12,
-  },
-  simIconWrap: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: BUYER_COLORS.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  simInfo: {
-    flex: 1,
-    gap: 1,
-  },
-  simBadge: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: BUYER_COLORS.navyMid,
-  },
-  simNumber: {
-    fontSize: 15.5,
-    fontWeight: '800',
-    color: BUYER_COLORS.navy,
-  },
-  simCarrier: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: BUYER_COLORS.textSecondary,
-  },
-  simCheck: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: BUYER_COLORS.navy,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   inputRow: {
     flexDirection: 'row',
@@ -562,58 +671,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     height: 48,
   },
-  prefix: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: BUYER_COLORS.navy,
-    paddingRight: 4,
-    borderRightWidth: 1,
-    borderRightColor: BUYER_COLORS.borderStrong,
-  },
   input: {
     flex: 1,
     fontSize: 15,
     fontWeight: '600',
     color: BUYER_COLORS.text,
   },
-  otpInfoBanner: {
+  inlineError: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    backgroundColor: BUYER_COLORS.surfaceTint,
-    borderRadius: 14,
-    padding: 12,
-  },
-  otpInfoText: {
-    flex: 1,
-    fontSize: 13,
-    fontWeight: '700',
-    color: BUYER_COLORS.navy,
-  },
-  fillDemoBtn: {
-    backgroundColor: BUYER_COLORS.white,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    gap: 6,
+    backgroundColor: BUYER_COLORS.dangerSoft,
     borderRadius: 10,
-  },
-  fillDemoText: {
-    fontSize: 11.5,
-    fontWeight: '800',
-    color: BUYER_COLORS.navy,
-  },
-  otpInput: {
-    backgroundColor: BUYER_COLORS.bg,
-    borderRadius: 16,
-    borderWidth: 1.5,
-    borderColor: BUYER_COLORS.borderStrong,
-    height: 58,
-    textAlign: 'center',
-    fontSize: 24,
-    fontWeight: '800',
-    letterSpacing: 12,
-    color: BUYER_COLORS.navy,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
   },
   errorText: {
+    flex: 1,
     fontSize: 12.5,
     fontWeight: '700',
     color: BUYER_COLORS.danger,
@@ -628,31 +702,22 @@ const styles = StyleSheet.create({
     gap: 8,
     marginTop: 4,
   },
+  primaryBtnDisabled: {
+    opacity: 0.6,
+  },
   primaryBtnText: {
     fontSize: 15,
     fontWeight: '800',
     color: BUYER_COLORS.white,
   },
-  secondaryBtn: {
-    height: 44,
+  switchWrap: {
     alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 14,
-    backgroundColor: BUYER_COLORS.surfaceMuted,
+    paddingVertical: 6,
   },
-  secondaryBtnText: {
+  switchText: {
     fontSize: 13.5,
     fontWeight: '700',
     color: BUYER_COLORS.navy,
-  },
-  skipWrap: {
-    alignItems: 'center',
-    paddingVertical: 8,
-  },
-  skipText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: BUYER_COLORS.textSecondary,
     textDecorationLine: 'underline',
   },
 });

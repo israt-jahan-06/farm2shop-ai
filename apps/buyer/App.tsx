@@ -1,5 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Platform, SafeAreaView, StatusBar, StyleSheet, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Platform,
+  SafeAreaView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import * as Speech from 'expo-speech';
 import {
   BUYER_COLORS,
@@ -11,6 +19,7 @@ import {
   FloatingAiButton,
   INITIAL_BUYER_ORDERS,
   Language,
+  useRoleAuth,
 } from '@krishi/shared';
 import { BuyerBottomNav } from './src/components/BuyerBottomNav';
 import { BuyerAuthScreen } from './src/screens/BuyerAuthScreen';
@@ -20,8 +29,8 @@ import { BuyerOrdersScreen } from './src/screens/BuyerOrdersScreen';
 import { BuyerStoreScreen } from './src/screens/BuyerStoreScreen';
 
 export default function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [lang, setLang] = useState<Language>('bn');
+  const auth = useRoleAuth('buyer', lang);
   const [buyerTab, setBuyerTab] = useState<BuyerTab>('home');
   const [buyerOrderFlow, setBuyerOrderFlow] = useState<BuyerOrderFlow>('list');
   const [buyerOrders, setBuyerOrders] = useState<BuyerOrder[]>(INITIAL_BUYER_ORDERS);
@@ -141,14 +150,34 @@ export default function App() {
     }, 900);
   };
 
-  if (!isAuthenticated) {
+  if (auth.status === 'loading') {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <StatusBar barStyle="dark-content" />
+        <View style={styles.loadingWrap}>
+          <ActivityIndicator size="large" color={BUYER_COLORS.navy} />
+          <Text style={styles.loadingText}>
+            {lang === 'bn' ? 'সেশন যাচাই হচ্ছে...' : 'Checking session...'}
+          </Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (auth.status !== 'authenticated') {
     return (
       <SafeAreaView style={styles.safeArea}>
         <StatusBar barStyle="dark-content" />
         <BuyerAuthScreen
           lang={lang}
+          isConfigured={auth.isConfigured}
+          submitting={auth.submitting}
+          authError={auth.error}
+          authNotice={auth.notice}
           onChangeLang={handleChangeLang}
-          onAuthenticated={() => setIsAuthenticated(true)}
+          onSignIn={auth.signIn}
+          onSignUp={auth.signUp}
+          onClearFeedback={auth.clearFeedback}
         />
       </SafeAreaView>
     );
@@ -201,10 +230,15 @@ export default function App() {
         {buyerTab === 'store' && (
           <BuyerStoreScreen
             lang={lang}
+            profile={auth.profile}
             isSpeaking={isSpeaking}
             onChangeLang={handleChangeLang}
             onMicPress={handleVoicePress}
             onSpeak={handleToggleSpeak}
+            onSignOut={() => {
+              stopSpeech();
+              void auth.signOut();
+            }}
           />
         )}
 
@@ -252,5 +286,16 @@ const styles = StyleSheet.create({
   },
   content: {
     flex: 1,
+  },
+  loadingWrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+  },
+  loadingText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: BUYER_COLORS.navy,
   },
 });

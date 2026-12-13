@@ -9,3 +9,6 @@ export * from './i18n/riderTranslations';
 export * from './components/LanguageToggle';
 export * from './components/FloatingAiButton';
 export * from './hooks/useLiveLocation';
+export * from './auth/authErrors';
+export * from './auth/supabaseClient';
+export * from './auth/useRoleAuth';

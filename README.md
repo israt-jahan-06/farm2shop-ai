@@ -48,6 +48,16 @@ A logistics & route-tracking app for pickup and delivery drivers (`#133C3B` teal
 
 ---
 
+## Supabase Authentication Setup
+
+All three apps (`@krishi/farmer`, `@krishi/buyer`, `@krishi/rider`) share a single Supabase project with role-based profiles (`farmer`, `buyer`, `rider`) and isolated per-app session storage keys (`ankur-auth-farmer`, `ankur-auth-buyer`, `ankur-auth-rider`).
+
+1. **Create the database schema**: Run [supabase/schema.sql](supabase/schema.sql) in your Supabase Dashboard SQL Editor to create `public.profiles`, Row Level Security policies, and the auto-profile sign-up trigger.
+2. **Configure environment variables**: Copy [.env.example](.env.example) values (`EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_ANON_KEY`) into each app's `.env.local` (`apps/farmer/.env.local`, `apps/buyer/.env.local`, `apps/rider/.env.local`) or set them in your deployment environment (e.g. Vercel).
+3. **Email/Password Auth**: Ensure Email provider is enabled under **Authentication → Providers → Email** in Supabase.
+
+---
+
 ## Commands
 
 ```bash

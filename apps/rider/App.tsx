@@ -1,5 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Platform, SafeAreaView, StatusBar, StyleSheet, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Platform,
+  SafeAreaView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import * as Speech from 'expo-speech';
 import {
   INITIAL_RIDER_TRIPS,
@@ -9,6 +17,7 @@ import {
   RiderTab,
   RiderTrip,
   RiderTripStage,
+  useRoleAuth,
 } from '@krishi/shared';
 import { RiderBottomNav } from './src/components/RiderBottomNav';
 import { RiderAuthScreen } from './src/screens/RiderAuthScreen';
@@ -24,8 +33,8 @@ const NEXT_STAGE: Record<RiderTripStage, RiderTripStage> = {
 };
 
 export default function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [lang, setLang] = useState<Language>('bn');
+  const auth = useRoleAuth('rider', lang);
   const [tab, setTab] = useState<RiderTab>('trips');
   const [trips, setTrips] = useState<RiderTrip[]>(INITIAL_RIDER_TRIPS);
   const [selectedTripId, setSelectedTripId] = useState(INITIAL_RIDER_TRIPS[0].id);
@@ -90,14 +99,34 @@ export default function App() {
     }
   };
 
-  if (!isAuthenticated) {
+  if (auth.status === 'loading') {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <StatusBar barStyle="dark-content" />
+        <View style={styles.loadingWrap}>
+          <ActivityIndicator size="large" color={RIDER_COLORS.teal} />
+          <Text style={styles.loadingText}>
+            {lang === 'bn' ? 'সেশন যাচাই হচ্ছে...' : 'Checking session...'}
+          </Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (auth.status !== 'authenticated') {
     return (
       <SafeAreaView style={styles.safeArea}>
         <StatusBar barStyle="dark-content" />
         <RiderAuthScreen
           lang={lang}
+          isConfigured={auth.isConfigured}
+          submitting={auth.submitting}
+          authError={auth.error}
+          authNotice={auth.notice}
           onChangeLang={handleChangeLang}
-          onAuthenticated={() => setIsAuthenticated(true)}
+          onSignIn={auth.signIn}
+          onSignUp={auth.signUp}
+          onClearFeedback={auth.clearFeedback}
         />
       </SafeAreaView>
     );
@@ -111,10 +140,15 @@ export default function App() {
         {tab === 'trips' && (
           <RiderHomeScreen
             lang={lang}
+            profile={auth.profile}
             trips={trips}
             isSpeaking={isSpeaking}
             onChangeLang={handleChangeLang}
             onSpeak={handleToggleSpeak}
+            onSignOut={() => {
+              stopSpeech();
+              void auth.signOut();
+            }}
             onOpenTrip={(tripId) => {
               setSelectedTripId(tripId);
               setTab('route');
@@ -164,5 +198,16 @@ const styles = StyleSheet.create({
   },
   content: {
     flex: 1,
+  },
+  loadingWrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+  },
+  loadingText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: RIDER_COLORS.teal,
   },
 });

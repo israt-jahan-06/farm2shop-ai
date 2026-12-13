@@ -11,24 +11,29 @@ import {
   RIDER_PROFILE,
   RIDER_TRANSLATIONS,
   RiderTrip,
+  UserProfile,
 } from '@krishi/shared';
 import { RiderHeader } from '../components/RiderHeader';
 
 type RiderHomeScreenProps = {
   lang: Language;
+  profile: UserProfile | null;
   trips: RiderTrip[];
   isSpeaking: boolean;
   onChangeLang: (lang: Language) => void;
   onSpeak: (text: string) => void;
+  onSignOut: () => void;
   onOpenTrip: (tripId: string) => void;
 };
 
 export function RiderHomeScreen({
   lang,
+  profile,
   trips,
   isSpeaking,
   onChangeLang,
   onSpeak,
+  onSignOut,
   onOpenTrip,
 }: RiderHomeScreenProps) {
   const h = RIDER_TRANSLATIONS[lang].home;
@@ -49,6 +54,7 @@ export function RiderHomeScreen({
         isSpeaking={isSpeaking}
         onChangeLang={onChangeLang}
         onSpeakPress={() => onSpeak(h.guideSpeech)}
+        onSignOut={onSignOut}
       />
 
       <ScrollView
@@ -56,9 +62,16 @@ export function RiderHomeScreen({
         showsVerticalScrollIndicator={false}
       >
         <View>
-          <Text style={styles.greeting}>{h.greeting}</Text>
+          <Text style={styles.greeting}>
+            {profile?.fullName
+              ? lang === 'bn'
+                ? `স্বাগতম, ${profile.fullName}`
+                : `Welcome, ${profile.fullName}`
+              : h.greeting}
+          </Text>
           <Text style={styles.vehicle}>
-            {lang === 'bn' ? RIDER_PROFILE.vehicleBn : RIDER_PROFILE.vehicle}
+            {profile?.vehicleInfo ||
+              (lang === 'bn' ? RIDER_PROFILE.vehicleBn : RIDER_PROFILE.vehicle)}
           </Text>
         </View>
 

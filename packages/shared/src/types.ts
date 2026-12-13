@@ -2,6 +2,34 @@ import { ImageSourcePropType } from 'react-native';
 
 export type UserRole = 'farmer' | 'buyer' | 'rider';
 
+export type AuthMode = 'login' | 'signup';
+
+export type UserProfile = {
+  id: string;
+  role: UserRole;
+  email: string;
+  fullName: string;
+  phone?: string | null;
+  locationArea?: string | null;
+  shopName?: string | null;
+  vehicleInfo?: string | null;
+};
+
+export type SignInInput = {
+  email: string;
+  password: string;
+};
+
+export type SignUpInput = {
+  email: string;
+  password: string;
+  fullName: string;
+  phone?: string;
+  locationArea?: string;
+  shopName?: string;
+  vehicleInfo?: string;
+};
+
 export type Screen = 'home' | 'orders' | 'money' | 'help';
 
 export type BuyerTab = 'home' | 'orders' | 'insights' | 'store';
