@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -10,158 +11,197 @@ import {
   View,
 } from 'react-native';
 import {
+  AlertCircle,
   ArrowRight,
-  Check,
   CheckCircle2,
+  Eye,
+  EyeOff,
+  Lock,
+  Mail,
   MapPin,
   Phone,
-  ShieldCheck,
-  Smartphone,
   Truck,
   User,
 } from 'lucide-react-native';
 import {
+  AuthActionResult,
+  AuthMode,
   buyerCardShadow,
   Language,
   RIDER_COLORS,
   RIDER_TRANSLATIONS,
-  saveUserProfile,
+  SignInInput,
+  SignUpInput,
   useLiveLocation,
 } from '@krishi/shared';
 
 type RiderAuthScreenProps = {
   lang: Language;
+  isConfigured: boolean;
+  submitting: boolean;
+  authError: string | null;
+  authNotice: string | null;
   onChangeLang: (lang: Language) => void;
-  onAuthenticated: (profile: {
-    riderName: string;
-    phone: string;
-    vehicle: string;
-  }) => void;
-};
-
-const RIDER_SIM_DEFAULT = {
-  number: '01812345678',
-  displayBn: '+880 ১৮১২-৩৪৫৬৭৮',
-  displayEn: '+880 1812-345678',
-  carrierBn: 'সিম ১ • রবি',
-  carrierEn: 'SIM 1 • Robi',
+  onSignIn: (input: SignInInput) => Promise<AuthActionResult>;
+  onSignUp: (input: SignUpInput) => Promise<AuthActionResult>;
+  onClearFeedback: () => void;
 };
 
 const RIDER_AUTH_COPY = {
   bn: {
-    badge: 'চালক সাইন-ইন ও যাচাই',
-    title: 'ডেলিভারি শুরু করুন',
-    subtitle: 'আপনার পিকআপ ভ্যান ও মোবাইল সিম দিয়ে চালক অ্যাকাউন্টে প্রবেশ করুন।',
+    badge: 'চালক সাইন-ইন ও নিবন্ধন',
+    loginTab: 'লগ ইন',
+    signupTab: 'নতুন অ্যাকাউন্ট',
+    loginTitle: 'ডেলিভারি অ্যাকাউন্টে লগ ইন করুন',
+    signupTitle: 'নতুন চালক অ্যাকাউন্ট খুলুন',
+    loginSubtitle: 'আপনার নির্ধারিত ট্রিপ ও আয় দেখতে ইমেইল ও পাসওয়ার্ড দিন।',
+    signupSubtitle: 'আপনার নাম, গাড়ির তথ্য ও ইমেইল দিয়ে ডেলিভারি চালক হিসেবে নিবন্ধন করুন।',
     locationDetecting: 'চালকের অবস্থান শনাক্ত হচ্ছে...',
     locationTracking: 'লাইভ রুট ট্র্যাকিং চালু',
     nameLabel: 'চালকের নাম',
     namePlaceholder: 'যেমন: রাশেদ মিয়া',
-    phoneLabel: 'মোবাইল নম্বর',
-    simBadge: 'বর্তমান সিম (ডিফল্ট)',
-    useOtherNumber: 'অন্য নম্বর ব্যবহার করুন',
-    useCurrentSim: 'বর্তমান সিম ব্যবহার করুন',
-    phonePlaceholder: '018XXXXXXXX',
     vehicleLabel: 'গাড়ি ও নম্বর প্লেট',
     vehiclePlaceholder: 'যেমন: পিকআপ ভ্যান • বগুড়া ট-১২৩৪',
-    sendOtp: 'ওটিপি কোড পাঠান',
-    demoBypass: 'ডেমো চালক হিসেবে দেখুন',
-    otpTitle: 'নম্বর যাচাই করুন',
-    otpSub: (phone: string) => `${phone} নম্বরে পাঠানো ৪ সংখ্যার কোড দিন`,
-    otpLabel: '৪ সংখ্যার ওটিপি কোড',
-    otpHint: 'ডেমো কোড: ১২৩৪',
-    fillDemo: 'ডেমো কোড দিন',
-    verifyBtn: 'যাচাই করে ট্রিপ দেখুন',
-    editBtn: 'তথ্য পরিবর্তন করুন',
-    errorFields: 'চালকের নাম এবং গাড়ি ও নম্বর প্লেট দিন',
-    errorPhone: 'সঠিক মোবাইল নম্বর দিন (কমপক্ষে ১১ ডিজিট)',
-    errorOtp: '৪ সংখ্যার কোড দিন',
+    phoneLabel: 'মোবাইল নম্বর (ঐচ্ছিক)',
+    phonePlaceholder: '018XXXXXXXX',
+    emailLabel: 'ইমেইল ঠিকানা',
+    emailPlaceholder: 'rider@example.com',
+    passwordLabel: 'পাসওয়ার্ড',
+    passwordPlaceholder: 'কমপক্ষে ৬ অক্ষর',
+    confirmLabel: 'পাসওয়ার্ড নিশ্চিত করুন',
+    confirmPlaceholder: 'আবার পাসওয়ার্ড দিন',
+    loginBtn: 'লগ ইন করুন',
+    signupBtn: 'চালক অ্যাকাউন্ট তৈরি করুন',
+    switchToSignup: 'অ্যাকাউন্ট নেই? নতুন চালক নিবন্ধন করুন',
+    switchToLogin: 'আগে থেকেই অ্যাকাউন্ট আছে? লগ ইন করুন',
+    configMissing:
+      'Supabase কনফিগার করা হয়নি। EXPO_PUBLIC_SUPABASE_URL এবং EXPO_PUBLIC_SUPABASE_ANON_KEY সেট করুন।',
+    errorName: 'অনুগ্রহ করে চালকের নাম লিখুন।',
+    errorVehicle: 'অনুগ্রহ করে গাড়ি ও নম্বর প্লেট লিখুন।',
+    errorEmail: 'সঠিক ইমেইল ঠিকানা দিন।',
+    errorPassword: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।',
+    errorMismatch: 'পাসওয়ার্ড দুটি মিলছে না।',
   },
   en: {
-    badge: 'Rider Sign In & Verification',
-    title: 'Start your deliveries',
-    subtitle: 'Sign in with your current SIM and vehicle details to view assigned trips.',
+    badge: 'Rider Sign In & Registration',
+    loginTab: 'Log In',
+    signupTab: 'Sign Up',
+    loginTitle: 'Log in to start deliveries',
+    signupTitle: 'Create your rider account',
+    loginSubtitle: 'Sign in with your email and password to view assigned trips and earnings.',
+    signupSubtitle: 'Register your name, vehicle details, and email to deliver produce.',
     locationDetecting: 'Detecting rider location...',
     locationTracking: 'Live route tracking active',
     nameLabel: 'Rider Name',
     namePlaceholder: 'e.g. Rashed Mia',
-    phoneLabel: 'Mobile Number',
-    simBadge: 'Current SIM (Default)',
-    useOtherNumber: 'Use another number',
-    useCurrentSim: 'Use current SIM',
-    phonePlaceholder: '018XXXXXXXX',
     vehicleLabel: 'Vehicle & Plate No.',
     vehiclePlaceholder: 'e.g. Pickup Van • Bogura T-1234',
-    sendOtp: 'Send Verification Code',
-    demoBypass: 'Continue with demo rider',
-    otpTitle: 'Verify your number',
-    otpSub: (phone: string) => `Enter the 4-digit code sent to ${phone}`,
-    otpLabel: '4-digit OTP Code',
-    otpHint: 'Demo code: 1234',
-    fillDemo: 'Use demo code',
-    verifyBtn: 'Verify & View Trips',
-    editBtn: 'Edit details',
-    errorFields: 'Please enter your name and vehicle details',
-    errorPhone: 'Please enter a valid 11-digit mobile number',
-    errorOtp: 'Please enter a 4-digit code',
+    phoneLabel: 'Mobile Number (Optional)',
+    phonePlaceholder: '018XXXXXXXX',
+    emailLabel: 'Email Address',
+    emailPlaceholder: 'rider@example.com',
+    passwordLabel: 'Password',
+    passwordPlaceholder: 'At least 6 characters',
+    confirmLabel: 'Confirm Password',
+    confirmPlaceholder: 'Re-enter your password',
+    loginBtn: 'Log In',
+    signupBtn: 'Create Rider Account',
+    switchToSignup: "Don't have an account? Sign up",
+    switchToLogin: 'Already have an account? Log in',
+    configMissing:
+      'Supabase is not configured. Set EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_ANON_KEY.',
+    errorName: 'Please enter the rider name.',
+    errorVehicle: 'Please enter your vehicle and plate number.',
+    errorEmail: 'Please enter a valid email address.',
+    errorPassword: 'Password must be at least 6 characters.',
+    errorMismatch: 'Passwords do not match.',
   },
 } as const;
 
 export function RiderAuthScreen({
   lang,
+  isConfigured,
+  submitting,
+  authError,
+  authNotice,
   onChangeLang,
-  onAuthenticated,
+  onSignIn,
+  onSignUp,
+  onClearFeedback,
 }: RiderAuthScreenProps) {
   const t = RIDER_TRANSLATIONS[lang];
   const copy = RIDER_AUTH_COPY[lang];
   const location = useLiveLocation('rider', lang);
 
-  const [step, setStep] = useState<'details' | 'otp'>('details');
+  const [mode, setMode] = useState<AuthMode>('login');
   const [riderName, setRiderName] = useState('');
-  const [useSim, setUseSim] = useState(true);
-  const [customPhone, setCustomPhone] = useState('');
   const [vehicle, setVehicle] = useState('');
-  const [otp, setOtp] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
 
-  const activePhone = useSim ? RIDER_SIM_DEFAULT.number : customPhone;
-
-  const handleSendOtp = () => {
-    if (!riderName.trim() || !vehicle.trim()) {
-      setError(copy.errorFields);
-      return;
-    }
-    const digits = activePhone.replace(/\D/g, '');
-    if (digits.length < 10) {
-      setError(copy.errorPhone);
-      return;
-    }
-    setError(null);
-    setStep('otp');
+  const switchMode = (nextMode: AuthMode) => {
+    if (nextMode === mode) return;
+    setMode(nextMode);
+    setLocalError(null);
+    onClearFeedback();
   };
 
-  const handleVerify = () => {
-    const digits = otp.replace(/\D/g, '');
-    if (digits.length < 4) {
-      setError(copy.errorOtp);
+  const handleSubmit = async () => {
+    setLocalError(null);
+    onClearFeedback();
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setLocalError(copy.errorEmail);
       return;
     }
-    setError(null);
-    const cleanName = riderName.trim();
-    const cleanVehicle = vehicle.trim();
-    void saveUserProfile({
-      id: `rider-${activePhone}`,
-      role: 'rider',
-      name: cleanName,
-      vehicle: cleanVehicle,
-      phone: activePhone,
-      location: location.areaLabel,
-    });
-    onAuthenticated({
-      riderName: cleanName,
-      phone: activePhone,
-      vehicle: cleanVehicle,
+    if (password.length < 6) {
+      setLocalError(copy.errorPassword);
+      return;
+    }
+
+    if (mode === 'signup') {
+      if (!riderName.trim()) {
+        setLocalError(copy.errorName);
+        return;
+      }
+      if (!vehicle.trim()) {
+        setLocalError(copy.errorVehicle);
+        return;
+      }
+      if (password !== confirmPassword) {
+        setLocalError(copy.errorMismatch);
+        return;
+      }
+
+      const result = await onSignUp({
+        email: trimmedEmail,
+        password,
+        fullName: riderName.trim(),
+        vehicleInfo: vehicle.trim(),
+        phone: phone.trim() || undefined,
+        locationArea: location.areaLabel,
+      });
+
+      if (result.ok && result.needsEmailConfirmation) {
+        setPassword('');
+        setConfirmPassword('');
+        setMode('login');
+      }
+      return;
+    }
+
+    await onSignIn({
+      email: trimmedEmail,
+      password,
     });
   };
+
+  const displayError = localError ?? authError;
 
   return (
     <KeyboardAvoidingView
@@ -204,10 +244,10 @@ export function RiderAuthScreen({
             <Text style={styles.badgeText}>{copy.badge}</Text>
           </View>
           <Text style={styles.title}>
-            {step === 'details' ? copy.title : copy.otpTitle}
+            {mode === 'login' ? copy.loginTitle : copy.signupTitle}
           </Text>
           <Text style={styles.subtitle}>
-            {step === 'details' ? copy.subtitle : copy.otpSub(`+880 ${activePhone}`)}
+            {mode === 'login' ? copy.loginSubtitle : copy.signupSubtitle}
           </Text>
         </View>
 
@@ -223,151 +263,199 @@ export function RiderAuthScreen({
           </View>
         </View>
 
-        {step === 'details' ? (
-          <View style={styles.formCard}>
-            <View style={styles.fieldGroup}>
-              <Text style={styles.label}>{copy.nameLabel}</Text>
-              <View style={styles.inputRow}>
-                <User color={RIDER_COLORS.textMuted} size={18} strokeWidth={2} />
-                <TextInput
-                  style={styles.input}
-                  value={riderName}
-                  onChangeText={setRiderName}
-                  placeholder={copy.namePlaceholder}
-                  placeholderTextColor={RIDER_COLORS.textMuted}
-                />
-              </View>
-            </View>
+        {/* Log In / Sign Up Mode Switcher */}
+        <View style={styles.modeBar}>
+          <TouchableOpacity
+            activeOpacity={0.85}
+            style={[styles.modeBtn, mode === 'login' && styles.modeBtnActive]}
+            onPress={() => switchMode('login')}
+          >
+            <Text style={[styles.modeText, mode === 'login' && styles.modeTextActive]}>
+              {copy.loginTab}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            activeOpacity={0.85}
+            style={[styles.modeBtn, mode === 'signup' && styles.modeBtnActive]}
+            onPress={() => switchMode('signup')}
+          >
+            <Text style={[styles.modeText, mode === 'signup' && styles.modeTextActive]}>
+              {copy.signupTab}
+            </Text>
+          </TouchableOpacity>
+        </View>
 
-            <View style={styles.fieldGroup}>
-              <View style={styles.labelRow}>
-                <Text style={styles.label}>{copy.phoneLabel}</Text>
-                <TouchableOpacity
-                  activeOpacity={0.75}
-                  onPress={() => {
-                    setError(null);
-                    setUseSim((prev) => !prev);
-                  }}
-                >
-                  <Text style={styles.switchNumText}>
-                    {useSim ? copy.useOtherNumber : copy.useCurrentSim}
-                  </Text>
-                </TouchableOpacity>
-              </View>
+        {!isConfigured ? (
+          <View style={styles.errorBanner}>
+            <AlertCircle color="#B43C18" size={18} strokeWidth={2.2} />
+            <Text style={styles.errorBannerText}>{copy.configMissing}</Text>
+          </View>
+        ) : null}
 
-              {useSim ? (
-                <TouchableOpacity
-                  activeOpacity={0.9}
-                  style={styles.simCard}
-                  onPress={() => setUseSim(true)}
-                >
-                  <View style={styles.simIconWrap}>
-                    <Smartphone color={RIDER_COLORS.teal} size={18} strokeWidth={2.2} />
-                  </View>
-                  <View style={styles.simInfo}>
-                    <Text style={styles.simBadge}>{copy.simBadge}</Text>
-                    <Text style={styles.simNumber}>
-                      {lang === 'bn'
-                        ? RIDER_SIM_DEFAULT.displayBn
-                        : RIDER_SIM_DEFAULT.displayEn}
-                    </Text>
-                    <Text style={styles.simCarrier}>
-                      {lang === 'bn'
-                        ? RIDER_SIM_DEFAULT.carrierBn
-                        : RIDER_SIM_DEFAULT.carrierEn}
-                    </Text>
-                  </View>
-                  <View style={styles.simCheck}>
-                    <Check color={RIDER_COLORS.white} size={14} strokeWidth={2.8} />
-                  </View>
-                </TouchableOpacity>
-              ) : (
+        {authNotice ? (
+          <View style={styles.noticeBanner}>
+            <CheckCircle2 color={RIDER_COLORS.teal} size={18} strokeWidth={2.2} />
+            <Text style={styles.noticeBannerText}>{authNotice}</Text>
+          </View>
+        ) : null}
+
+        <View style={styles.formCard}>
+          {mode === 'signup' ? (
+            <>
+              <View style={styles.fieldGroup}>
+                <Text style={styles.label}>{copy.nameLabel}</Text>
                 <View style={styles.inputRow}>
-                  <Phone color={RIDER_COLORS.textMuted} size={18} strokeWidth={2} />
-                  <Text style={styles.prefix}>+880</Text>
+                  <User color={RIDER_COLORS.textMuted} size={18} strokeWidth={2} />
                   <TextInput
                     style={styles.input}
-                    value={customPhone}
-                    onChangeText={setCustomPhone}
+                    value={riderName}
+                    onChangeText={setRiderName}
+                    placeholder={copy.namePlaceholder}
+                    placeholderTextColor={RIDER_COLORS.textMuted}
+                    autoCapitalize="words"
+                    editable={!submitting}
+                  />
+                </View>
+              </View>
+
+              <View style={styles.fieldGroup}>
+                <Text style={styles.label}>{copy.vehicleLabel}</Text>
+                <View style={styles.inputRow}>
+                  <Truck color={RIDER_COLORS.textMuted} size={18} strokeWidth={2} />
+                  <TextInput
+                    style={styles.input}
+                    value={vehicle}
+                    onChangeText={setVehicle}
+                    placeholder={copy.vehiclePlaceholder}
+                    placeholderTextColor={RIDER_COLORS.textMuted}
+                    editable={!submitting}
+                  />
+                </View>
+              </View>
+
+              <View style={styles.fieldGroup}>
+                <Text style={styles.label}>{copy.phoneLabel}</Text>
+                <View style={styles.inputRow}>
+                  <Phone color={RIDER_COLORS.textMuted} size={18} strokeWidth={2} />
+                  <TextInput
+                    style={styles.input}
+                    value={phone}
+                    onChangeText={setPhone}
                     keyboardType="phone-pad"
                     placeholder={copy.phonePlaceholder}
                     placeholderTextColor={RIDER_COLORS.textMuted}
-                    maxLength={14}
-                    autoFocus
+                    editable={!submitting}
                   />
                 </View>
-              )}
-            </View>
+              </View>
+            </>
+          ) : null}
 
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>{copy.emailLabel}</Text>
+            <View style={styles.inputRow}>
+              <Mail color={RIDER_COLORS.textMuted} size={18} strokeWidth={2} />
+              <TextInput
+                style={styles.input}
+                value={email}
+                onChangeText={setEmail}
+                placeholder={copy.emailPlaceholder}
+                placeholderTextColor={RIDER_COLORS.textMuted}
+                keyboardType="email-address"
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="email"
+                editable={!submitting}
+              />
+            </View>
+          </View>
+
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>{copy.passwordLabel}</Text>
+            <View style={styles.inputRow}>
+              <Lock color={RIDER_COLORS.textMuted} size={18} strokeWidth={2} />
+              <TextInput
+                style={styles.input}
+                value={password}
+                onChangeText={setPassword}
+                placeholder={copy.passwordPlaceholder}
+                placeholderTextColor={RIDER_COLORS.textMuted}
+                secureTextEntry={!showPassword}
+                autoCapitalize="none"
+                autoCorrect={false}
+                editable={!submitting}
+              />
+              <TouchableOpacity
+                activeOpacity={0.7}
+                onPress={() => setShowPassword((prev) => !prev)}
+              >
+                {showPassword ? (
+                  <EyeOff color={RIDER_COLORS.textMuted} size={18} strokeWidth={2} />
+                ) : (
+                  <Eye color={RIDER_COLORS.textMuted} size={18} strokeWidth={2} />
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {mode === 'signup' ? (
             <View style={styles.fieldGroup}>
-              <Text style={styles.label}>{copy.vehicleLabel}</Text>
+              <Text style={styles.label}>{copy.confirmLabel}</Text>
               <View style={styles.inputRow}>
-                <Truck color={RIDER_COLORS.textMuted} size={18} strokeWidth={2} />
+                <Lock color={RIDER_COLORS.textMuted} size={18} strokeWidth={2} />
                 <TextInput
                   style={styles.input}
-                  value={vehicle}
-                  onChangeText={setVehicle}
-                  placeholder={copy.vehiclePlaceholder}
+                  value={confirmPassword}
+                  onChangeText={setConfirmPassword}
+                  placeholder={copy.confirmPlaceholder}
                   placeholderTextColor={RIDER_COLORS.textMuted}
+                  secureTextEntry={!showPassword}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  editable={!submitting}
                 />
               </View>
             </View>
+          ) : null}
 
-            {error ? <Text style={styles.errorText}>{error}</Text> : null}
-
-            <TouchableOpacity
-              activeOpacity={0.86}
-              style={styles.primaryBtn}
-              onPress={handleSendOtp}
-            >
-              <Text style={styles.primaryBtnText}>{copy.sendOtp}</Text>
-              <ArrowRight color={RIDER_COLORS.white} size={18} strokeWidth={2.4} />
-            </TouchableOpacity>
-          </View>
-        ) : (
-          <View style={styles.formCard}>
-            <View style={styles.otpInfoBanner}>
-              <ShieldCheck color={RIDER_COLORS.teal} size={20} strokeWidth={2.2} />
-              <Text style={styles.otpInfoText}>{copy.otpLabel}</Text>
+          {displayError ? (
+            <View style={styles.inlineError}>
+              <AlertCircle color="#B43C18" size={16} strokeWidth={2.2} />
+              <Text style={styles.errorText}>{displayError}</Text>
             </View>
+          ) : null}
 
-            <View style={styles.fieldGroup}>
-              <Text style={styles.label}>{copy.otpLabel}</Text>
-              <TextInput
-                style={styles.otpInput}
-                value={otp}
-                onChangeText={setOtp}
-                keyboardType="number-pad"
-                maxLength={4}
-                placeholder="••••"
-                placeholderTextColor={RIDER_COLORS.textMuted}
-              />
-            </View>
+          <TouchableOpacity
+            activeOpacity={0.86}
+            style={[
+              styles.primaryBtn,
+              (submitting || !isConfigured) && styles.primaryBtnDisabled,
+            ]}
+            disabled={submitting || !isConfigured}
+            onPress={() => void handleSubmit()}
+          >
+            {submitting ? (
+              <ActivityIndicator color={RIDER_COLORS.white} size="small" />
+            ) : (
+              <>
+                <Text style={styles.primaryBtnText}>
+                  {mode === 'login' ? copy.loginBtn : copy.signupBtn}
+                </Text>
+                <ArrowRight color={RIDER_COLORS.white} size={18} strokeWidth={2.4} />
+              </>
+            )}
+          </TouchableOpacity>
+        </View>
 
-            {error ? <Text style={styles.errorText}>{error}</Text> : null}
-
-            <TouchableOpacity
-              activeOpacity={0.86}
-              style={styles.primaryBtn}
-              onPress={handleVerify}
-            >
-              <CheckCircle2 color={RIDER_COLORS.white} size={18} strokeWidth={2.4} />
-              <Text style={styles.primaryBtnText}>{copy.verifyBtn}</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              activeOpacity={0.75}
-              style={styles.secondaryBtn}
-              onPress={() => {
-                setError(null);
-                setStep('details');
-              }}
-            >
-              <Text style={styles.secondaryBtnText}>{copy.editBtn}</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
+        <TouchableOpacity
+          activeOpacity={0.75}
+          style={styles.switchWrap}
+          onPress={() => switchMode(mode === 'login' ? 'signup' : 'login')}
+        >
+          <Text style={styles.switchText}>
+            {mode === 'login' ? copy.switchToSignup : copy.switchToLogin}
+          </Text>
+        </TouchableOpacity>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -444,7 +532,7 @@ const styles = StyleSheet.create({
     color: RIDER_COLORS.teal,
   },
   title: {
-    fontSize: 25,
+    fontSize: 24,
     fontWeight: '800',
     color: RIDER_COLORS.teal,
     letterSpacing: -0.4,
@@ -489,78 +577,84 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: RIDER_COLORS.textSecondary,
   },
+  modeBar: {
+    flexDirection: 'row',
+    backgroundColor: RIDER_COLORS.surfaceMuted,
+    borderRadius: 16,
+    padding: 4,
+    gap: 4,
+    borderWidth: 1,
+    borderColor: RIDER_COLORS.border,
+  },
+  modeBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeBtnActive: {
+    backgroundColor: RIDER_COLORS.teal,
+  },
+  modeText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: RIDER_COLORS.textSecondary,
+  },
+  modeTextActive: {
+    color: RIDER_COLORS.white,
+    fontWeight: '800',
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: '#FCECE5',
+    borderWidth: 1,
+    borderColor: '#F5CFC0',
+    borderRadius: 14,
+    padding: 12,
+  },
+  errorBannerText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#B43C18',
+    lineHeight: 18,
+  },
+  noticeBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: RIDER_COLORS.surfaceTint,
+    borderWidth: 1,
+    borderColor: RIDER_COLORS.borderStrong,
+    borderRadius: 14,
+    padding: 12,
+  },
+  noticeBannerText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '700',
+    color: RIDER_COLORS.teal,
+    lineHeight: 19,
+  },
   formCard: {
     backgroundColor: RIDER_COLORS.surface,
     borderRadius: 22,
     padding: 18,
     borderWidth: 1,
     borderColor: RIDER_COLORS.border,
-    gap: 14,
+    gap: 13,
     ...buyerCardShadow,
   },
   fieldGroup: {
     gap: 6,
   },
-  labelRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
   label: {
     fontSize: 12.5,
     fontWeight: '700',
     color: RIDER_COLORS.textSecondary,
-  },
-  switchNumText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: RIDER_COLORS.teal,
-    textDecorationLine: 'underline',
-  },
-  simCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: RIDER_COLORS.surfaceTint,
-    borderWidth: 1.5,
-    borderColor: RIDER_COLORS.teal,
-    borderRadius: 16,
-    padding: 12,
-  },
-  simIconWrap: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: RIDER_COLORS.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  simInfo: {
-    flex: 1,
-    gap: 1,
-  },
-  simBadge: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: RIDER_COLORS.tealMid,
-  },
-  simNumber: {
-    fontSize: 15.5,
-    fontWeight: '800',
-    color: RIDER_COLORS.teal,
-  },
-  simCarrier: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: RIDER_COLORS.textSecondary,
-  },
-  simCheck: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: RIDER_COLORS.teal,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   inputRow: {
     flexDirection: 'row',
@@ -573,58 +667,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     height: 48,
   },
-  prefix: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: RIDER_COLORS.teal,
-    paddingRight: 4,
-    borderRightWidth: 1,
-    borderRightColor: RIDER_COLORS.borderStrong,
-  },
   input: {
     flex: 1,
     fontSize: 15,
     fontWeight: '600',
     color: RIDER_COLORS.text,
   },
-  otpInfoBanner: {
+  inlineError: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    backgroundColor: RIDER_COLORS.surfaceTint,
-    borderRadius: 14,
-    padding: 12,
-  },
-  otpInfoText: {
-    flex: 1,
-    fontSize: 13,
-    fontWeight: '700',
-    color: RIDER_COLORS.teal,
-  },
-  fillDemoBtn: {
-    backgroundColor: RIDER_COLORS.white,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    gap: 6,
+    backgroundColor: '#FCECE5',
     borderRadius: 10,
-  },
-  fillDemoText: {
-    fontSize: 11.5,
-    fontWeight: '800',
-    color: RIDER_COLORS.teal,
-  },
-  otpInput: {
-    backgroundColor: RIDER_COLORS.bg,
-    borderRadius: 16,
-    borderWidth: 1.5,
-    borderColor: RIDER_COLORS.borderStrong,
-    height: 58,
-    textAlign: 'center',
-    fontSize: 24,
-    fontWeight: '800',
-    letterSpacing: 12,
-    color: RIDER_COLORS.teal,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
   },
   errorText: {
+    flex: 1,
     fontSize: 12.5,
     fontWeight: '700',
     color: '#B43C18',
@@ -639,31 +698,22 @@ const styles = StyleSheet.create({
     gap: 8,
     marginTop: 4,
   },
+  primaryBtnDisabled: {
+    opacity: 0.6,
+  },
   primaryBtnText: {
     fontSize: 15,
     fontWeight: '800',
     color: RIDER_COLORS.white,
   },
-  secondaryBtn: {
-    height: 44,
+  switchWrap: {
     alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 14,
-    backgroundColor: RIDER_COLORS.surfaceMuted,
+    paddingVertical: 6,
   },
-  secondaryBtnText: {
+  switchText: {
     fontSize: 13.5,
     fontWeight: '700',
     color: RIDER_COLORS.teal,
-  },
-  skipWrap: {
-    alignItems: 'center',
-    paddingVertical: 8,
-  },
-  skipText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: RIDER_COLORS.textSecondary,
     textDecorationLine: 'underline',
   },
 });

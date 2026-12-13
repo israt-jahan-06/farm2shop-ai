@@ -1,3 +1,4 @@
+import { getSupabaseClient } from '../auth/supabaseClient';
 import {
   BuyerOrder,
   HarvestListing,
@@ -7,7 +8,6 @@ import {
   RiderTripStage,
   UserRole,
 } from '../types';
-import { supabase } from './supabase';
 
 type DbOrderRow = {
   id: string;
@@ -76,13 +76,14 @@ type DbHarvestRow = {
   created_at?: string;
 };
 
-function requireSupabase() {
-  if (!supabase) {
+function requireSupabase(role: UserRole) {
+  const client = getSupabaseClient(role);
+  if (!client) {
     throw new Error(
       'Supabase is not configured. Set EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY.'
     );
   }
-  return supabase;
+  return client;
 }
 
 function mapOrderRow(row: DbOrderRow): Order {
@@ -161,7 +162,7 @@ function mapHarvestRow(row: DbHarvestRow): HarvestListing {
 }
 
 export async function fetchFarmerOrders(): Promise<Order[]> {
-  const client = requireSupabase();
+  const client = requireSupabase('farmer');
   const { data, error } = await client
     .from('orders')
     .select('*')
@@ -175,7 +176,7 @@ export async function updateFarmerOrderStatus(
   status: OrderStatus,
   order?: Order
 ): Promise<void> {
-  const client = requireSupabase();
+  const client = requireSupabase('farmer');
   const { error } = await client.from('orders').update({ status }).eq('id', id);
   if (error) throw error;
 
@@ -216,8 +217,10 @@ export async function updateFarmerOrderStatus(
   }
 }
 
-export async function fetchHarvests(): Promise<HarvestListing[]> {
-  const client = requireSupabase();
+export async function fetchHarvests(
+  role: UserRole = 'farmer'
+): Promise<HarvestListing[]> {
+  const client = requireSupabase(role);
   const { data, error } = await client
     .from('harvests')
     .select('*')
@@ -229,7 +232,7 @@ export async function fetchHarvests(): Promise<HarvestListing[]> {
 export async function createHarvestListing(
   harvest: HarvestListing
 ): Promise<void> {
-  const client = requireSupabase();
+  const client = requireSupabase('farmer');
   const { error } = await client.from('harvests').insert({
     id: harvest.id,
     product_id: harvest.productId,
@@ -244,7 +247,7 @@ export async function createHarvestListing(
 }
 
 export async function fetchBuyerOrders(): Promise<BuyerOrder[]> {
-  const client = requireSupabase();
+  const client = requireSupabase('buyer');
   const { data, error } = await client
     .from('buyer_orders')
     .select('*')
@@ -257,7 +260,7 @@ export async function createBuyerOrder(
   order: BuyerOrder,
   shopName?: string
 ): Promise<void> {
-  const client = requireSupabase();
+  const client = requireSupabase('buyer');
   const { error } = await client.from('buyer_orders').insert({
     id: order.id,
     code: order.code,
@@ -293,7 +296,7 @@ export async function createBuyerOrder(
 }
 
 export async function markBuyerOrderDelivered(orderId: string): Promise<void> {
-  const client = requireSupabase();
+  const client = requireSupabase('buyer');
   const { error } = await client
     .from('buyer_orders')
     .update({ status: 'completed', stage: 'delivered', eta_mins: 0 })
@@ -302,7 +305,7 @@ export async function markBuyerOrderDelivered(orderId: string): Promise<void> {
 }
 
 export async function fetchRiderTrips(): Promise<RiderTrip[]> {
-  const client = requireSupabase();
+  const client = requireSupabase('rider');
   const { data, error } = await client
     .from('rider_trips')
     .select('*')
@@ -315,7 +318,7 @@ export async function advanceRiderTripStage(
   tripId: string,
   stage: RiderTripStage
 ): Promise<void> {
-  const client = requireSupabase();
+  const client = requireSupabase('rider');
   const { error } = await client
     .from('rider_trips')
     .update({ stage })
@@ -333,42 +336,15 @@ export async function advanceRiderTripStage(
   }
 }
 
-export type UserProfileInput = {
-  id: string;
-  role: UserRole;
-  name: string;
-  phone?: string;
-  shopName?: string;
-  vehicle?: string;
-  location?: string;
-};
-
-export async function saveUserProfile(
-  profile: UserProfileInput
-): Promise<void> {
-  if (!supabase) return;
-  try {
-    await supabase.from('profiles').upsert({
-      id: profile.id,
-      role: profile.role,
-      name: profile.name,
-      phone: profile.phone ?? '',
-      shop_name: profile.shopName ?? '',
-      vehicle: profile.vehicle ?? '',
-      location: profile.location ?? '',
-    });
-  } catch {
-    // Allow onboarding completion if profiles table is not yet migrated
-  }
-}
-
 export function subscribeToTableChanges(
   table: 'orders' | 'buyer_orders' | 'rider_trips' | 'harvests',
-  onChange: () => void
+  onChange: () => void,
+  role: UserRole = 'farmer'
 ): () => void {
-  if (!supabase) return () => {};
-  const channel = supabase
-    .channel(`realtime-${table}`)
+  const client = getSupabaseClient(role);
+  if (!client) return () => {};
+  const channel = client
+    .channel(`realtime-${role}-${table}`)
     .on(
       'postgres_changes',
       { event: '*', schema: 'public', table },
@@ -379,6 +355,6 @@ export function subscribeToTableChanges(
     .subscribe();
 
   return () => {
-    void supabase?.removeChannel(channel);
+    void client.removeChannel(channel);
   };
 }

@@ -1,5 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Platform, SafeAreaView, StatusBar, StyleSheet, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Platform,
+  SafeAreaView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import {
   COLORS,
   createHarvestListing,
@@ -9,7 +17,6 @@ import {
   Language,
   Order,
   OrderStatus,
-  saveUserProfile,
   Screen,
   speakText,
   startListening,
@@ -18,6 +25,7 @@ import {
   subscribeToTableChanges,
   TRANSLATIONS,
   updateFarmerOrderStatus,
+  useRoleAuth,
 } from '@krishi/shared';
 import { BottomNav } from './src/components/BottomNav';
 import {
@@ -36,10 +44,10 @@ import { VoiceRegistrationScreen } from './src/screens/VoiceRegistrationScreen';
 
 export default function App() {
   const [lang, setLang] = useState<Language>('bn');
-  const [view, setView] = useState<FarmerView>('register');
-  const [ordersTab, setOrdersTab] = useState<OrdersSubTab>('new');
+  const auth = useRoleAuth('farmer', lang);
 
-  const [customFarmerName, setCustomFarmerName] = useState<string | null>(null);
+  const [view, setView] = useState<Exclude<FarmerView, 'register'>>('home');
+  const [ordersTab, setOrdersTab] = useState<OrdersSubTab>('new');
   const [listedHarvests, setListedHarvests] = useState<ListedHarvest[]>([]);
 
   const [orders, setOrders] = useState<Order[]>([]);
@@ -52,10 +60,17 @@ export default function App() {
 
   const t = TRANSLATIONS[lang];
   const fCopy = FARMER_COPY[lang];
-  const farmerName = customFarmerName ?? fCopy.home.defaultFarmerName;
+  const farmerName =
+    auth.profile?.fullName ||
+    auth.user?.email?.split('@')[0] ||
+    fCopy.home.defaultFarmerName;
   const pendingCount = orders.filter((o) => o.status === 'pending').length;
 
   useEffect(() => {
+    if (auth.status !== 'authenticated') {
+      return;
+    }
+
     let active = true;
     const loadOrders = () => {
       fetchFarmerOrders()
@@ -68,7 +83,7 @@ export default function App() {
     };
 
     const loadHarvests = () => {
-      fetchHarvests()
+      fetchHarvests('farmer')
         .then((rows: HarvestListing[]) => {
           if (!active) return;
           setListedHarvests(
@@ -93,8 +108,12 @@ export default function App() {
 
     loadOrders();
     loadHarvests();
-    const unsubOrders = subscribeToTableChanges('orders', loadOrders);
-    const unsubHarvests = subscribeToTableChanges('harvests', loadHarvests);
+    const unsubOrders = subscribeToTableChanges('orders', loadOrders, 'farmer');
+    const unsubHarvests = subscribeToTableChanges(
+      'harvests',
+      loadHarvests,
+      'farmer'
+    );
 
     return () => {
       active = false;
@@ -103,7 +122,7 @@ export default function App() {
       stopListening();
       stopSpeaking();
     };
-  }, []);
+  }, [auth.status]);
 
   const stopSpeech = () => {
     stopSpeaking();
@@ -219,34 +238,47 @@ export default function App() {
     });
   };
 
-  const activeNavScreen: Screen =
-    view === 'add_harvest' || view === 'register' ? 'home' : view;
+  if (auth.status === 'loading') {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <StatusBar barStyle="dark-content" />
+        <View style={styles.loadingWrap}>
+          <ActivityIndicator size="large" color={COLORS.primaryDark} />
+          <Text style={styles.loadingText}>
+            {lang === 'bn' ? 'সেশন যাচাই হচ্ছে...' : 'Checking session...'}
+          </Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (auth.status !== 'authenticated') {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <StatusBar barStyle="dark-content" />
+        <VoiceRegistrationScreen
+          lang={lang}
+          isConfigured={auth.isConfigured}
+          submitting={auth.submitting}
+          authError={auth.error}
+          authNotice={auth.notice}
+          onChangeLang={handleChangeLang}
+          onSpeak={handleToggleSpeak}
+          onSignIn={auth.signIn}
+          onSignUp={auth.signUp}
+          onClearFeedback={auth.clearFeedback}
+        />
+      </SafeAreaView>
+    );
+  }
+
+  const activeNavScreen: Screen = view === 'add_harvest' ? 'home' : view;
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" />
 
       <View style={styles.content}>
-        {view === 'register' && (
-          <VoiceRegistrationScreen
-            lang={lang}
-            initialName={farmerName}
-            onChangeLang={handleChangeLang}
-            onSpeak={handleToggleSpeak}
-            onComplete={({ name, phone }) => {
-              setCustomFarmerName(name);
-              void saveUserProfile({
-                id: `farmer-${phone || Date.now()}`,
-                role: 'farmer',
-                name,
-                phone,
-              });
-              setView('home');
-            }}
-            onSkip={() => setView('home')}
-          />
-        )}
-
         {view === 'home' && (
           <HomeScreen
             lang={lang}
@@ -257,7 +289,12 @@ export default function App() {
             listedHarvests={listedHarvests}
             onChangeLang={handleChangeLang}
             onSpeakText={handleToggleSpeak}
-            onOpenRegister={() => setView('register')}
+            onSignOut={() => {
+              stopSpeech();
+              setOrders([]);
+              setListedHarvests([]);
+              void auth.signOut();
+            }}
             onOpenAddHarvest={() => setView('add_harvest')}
             onOpenOrders={handleOpenOrders}
             onNavigate={handleNavigateTab}
@@ -323,16 +360,14 @@ export default function App() {
         )}
       </View>
 
-      {view !== 'register' ? (
-        <BottomNav
-          activeScreen={activeNavScreen}
-          lang={lang}
-          pendingCount={pendingCount}
-          listening={listening}
-          onNavigate={handleNavigateTab}
-          onVoicePress={handleVoicePress}
-        />
-      ) : null}
+      <BottomNav
+        activeScreen={activeNavScreen}
+        lang={lang}
+        pendingCount={pendingCount}
+        listening={listening}
+        onNavigate={handleNavigateTab}
+        onVoicePress={handleVoicePress}
+      />
     </SafeAreaView>
   );
 }
@@ -345,5 +380,16 @@ const styles = StyleSheet.create({
   },
   content: {
     flex: 1,
+  },
+  loadingWrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+  },
+  loadingText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
   },
 });

@@ -1,6 +1,6 @@
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { ArrowLeft, Volume2, VolumeX } from 'lucide-react-native';
+import { ArrowLeft, LogOut, Volume2, VolumeX } from 'lucide-react-native';
 import {
   Language,
   RIDER_COLORS,
@@ -17,6 +17,7 @@ type RiderHeaderProps = {
   onChangeLang: (lang: Language) => void;
   onBack?: () => void;
   onSpeakPress: () => void;
+  onSignOut?: () => void;
 };
 
 export function RiderHeader({
@@ -28,6 +29,7 @@ export function RiderHeader({
   onChangeLang,
   onBack,
   onSpeakPress,
+  onSignOut,
 }: RiderHeaderProps) {
   const r = RIDER_TRANSLATIONS[lang];
   const common = TRANSLATIONS[lang];
@@ -92,6 +94,17 @@ export function RiderHeader({
             <Volume2 color={RIDER_COLORS.teal} size={17} strokeWidth={2.2} />
           )}
         </TouchableOpacity>
+
+        {onSignOut ? (
+          <TouchableOpacity
+            accessibilityLabel={lang === 'bn' ? 'সাইন আউট' : 'Sign out'}
+            activeOpacity={0.8}
+            style={styles.speakerBtn}
+            onPress={onSignOut}
+          >
+            <LogOut color={RIDER_COLORS.teal} size={17} strokeWidth={2.2} />
+          </TouchableOpacity>
+        ) : null}
       </View>
     </View>
   );

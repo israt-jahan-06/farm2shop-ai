@@ -12,6 +12,7 @@ import {
   Bell,
   ChevronRight,
   CreditCard,
+  LogOut,
   Pencil,
   PhoneCall,
   Store,
@@ -24,29 +25,28 @@ import {
   Language,
   SUPPORT_PHONE,
   useLiveLocation,
+  UserProfile,
 } from '@krishi/shared';
 import { BuyerHeader } from '../components/BuyerHeader';
 
 type BuyerStoreScreenProps = {
   lang: Language;
-  storeProfile: {
-    shopName: string;
-    ownerName: string;
-    phone: string;
-  };
+  profile: UserProfile | null;
   isSpeaking: boolean;
   onChangeLang: (lang: Language) => void;
   onMicPress: () => void;
   onSpeak: (text: string) => void;
+  onSignOut: () => void;
 };
 
 export function BuyerStoreScreen({
   lang,
-  storeProfile,
+  profile,
   isSpeaking,
   onChangeLang,
   onMicPress,
   onSpeak,
+  onSignOut,
 }: BuyerStoreScreenProps) {
   const [readAloudEnabled, setReadAloudEnabled] = useState(true);
   const [viewMode, setViewMode] = useState<'simple' | 'detailed'>('simple');
@@ -86,15 +86,22 @@ export function BuyerStoreScreen({
             <Store color={BUYER_COLORS.navy} size={22} strokeWidth={2.2} />
           </View>
           <View style={styles.storeBody}>
-            <Text style={styles.storeName}>{storeProfile.shopName}</Text>
+            <Text style={styles.storeName}>
+              {profile?.shopName || (lang === 'bn' ? 'আমার দোকান' : 'My Store')}
+            </Text>
             <Text style={styles.storeBranch}>
-              {location.areaLabel}
-              {storeProfile.phone ? ` • +880 ${storeProfile.phone}` : ''}
+              {profile?.fullName
+                ? `${profile.fullName} • ${profile.locationArea || location.areaLabel}`
+                : profile?.email || location.areaLabel}
             </Text>
           </View>
           <TouchableOpacity
             style={styles.editBtn}
-            onPress={() => onSpeak(storeProfile.shopName)}
+            onPress={() =>
+              onSpeak(
+                profile?.shopName || (lang === 'bn' ? 'আমার দোকান' : 'My Store')
+              )
+            }
           >
             <Pencil color={BUYER_COLORS.navy} size={16} strokeWidth={2.2} />
           </TouchableOpacity>
@@ -209,6 +216,17 @@ export function BuyerStoreScreen({
         >
           <PhoneCall color={BUYER_COLORS.white} size={18} strokeWidth={2.2} />
           <Text style={styles.primaryBtnText}>{s.callSupport}</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          activeOpacity={0.85}
+          style={styles.signOutBtn}
+          onPress={onSignOut}
+        >
+          <LogOut color={BUYER_COLORS.danger} size={18} strokeWidth={2.2} />
+          <Text style={styles.signOutBtnText}>
+            {lang === 'bn' ? 'সাইন আউট করুন' : 'Sign Out'}
+          </Text>
         </TouchableOpacity>
       </ScrollView>
     </View>
@@ -373,6 +391,22 @@ const styles = StyleSheet.create({
   primaryBtnText: {
     color: BUYER_COLORS.white,
     fontSize: 15,
+    fontWeight: '800',
+  },
+  signOutBtn: {
+    backgroundColor: BUYER_COLORS.dangerSoft,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.peachBorder,
+    height: 48,
+    borderRadius: 24,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  signOutBtnText: {
+    color: BUYER_COLORS.danger,
+    fontSize: 14.5,
     fontWeight: '800',
   },
 });

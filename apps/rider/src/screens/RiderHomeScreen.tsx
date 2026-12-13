@@ -10,30 +10,29 @@ import {
   RIDER_COLORS,
   RIDER_TRANSLATIONS,
   RiderTrip,
+  UserProfile,
 } from '@krishi/shared';
 import { RiderHeader } from '../components/RiderHeader';
 
 type RiderHomeScreenProps = {
   lang: Language;
+  profile: UserProfile | null;
   trips: RiderTrip[];
-  riderProfile: {
-    riderName: string;
-    phone: string;
-    vehicle: string;
-  };
   isSpeaking: boolean;
   onChangeLang: (lang: Language) => void;
   onSpeak: (text: string) => void;
+  onSignOut: () => void;
   onOpenTrip: (tripId: string) => void;
 };
 
 export function RiderHomeScreen({
   lang,
+  profile,
   trips,
-  riderProfile,
   isSpeaking,
   onChangeLang,
   onSpeak,
+  onSignOut,
   onOpenTrip,
 }: RiderHomeScreenProps) {
   const h = RIDER_TRANSLATIONS[lang].home;
@@ -57,6 +56,7 @@ export function RiderHomeScreen({
         isSpeaking={isSpeaking}
         onChangeLang={onChangeLang}
         onSpeakPress={() => onSpeak(h.guideSpeech)}
+        onSignOut={onSignOut}
       />
 
       <ScrollView
@@ -65,11 +65,16 @@ export function RiderHomeScreen({
       >
         <View>
           <Text style={styles.greeting}>
-            {lang === 'bn'
-              ? `স্বাগতম, ${riderProfile.riderName}`
-              : `Welcome, ${riderProfile.riderName}`}
+            {profile?.fullName
+              ? lang === 'bn'
+                ? `স্বাগতম, ${profile.fullName}`
+                : `Welcome, ${profile.fullName}`
+              : h.greeting}
           </Text>
-          <Text style={styles.vehicle}>{riderProfile.vehicle}</Text>
+          <Text style={styles.vehicle}>
+            {profile?.vehicleInfo ||
+              (lang === 'bn' ? 'পিকআপ ভ্যান' : 'Pickup Van')}
+          </Text>
         </View>
 
         {/* 2 Soft Teal KPI Cards */}

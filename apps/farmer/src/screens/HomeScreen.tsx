@@ -10,6 +10,7 @@ import {
 import {
   ArrowRight,
   CheckCircle2,
+  LogOut,
   Package,
   Plus,
   Volume2,
@@ -44,7 +45,7 @@ type HomeScreenProps = {
   listedHarvests: ListedHarvest[];
   onChangeLang: (lang: Language) => void;
   onSpeakText: (text: string) => void;
-  onOpenRegister: () => void;
+  onSignOut: () => void;
   onOpenAddHarvest: () => void;
   onOpenOrders: (tab: OrdersSubTab) => void;
   onNavigate: (screen: Screen) => void;
@@ -59,7 +60,7 @@ export function HomeScreen({
   listedHarvests,
   onChangeLang,
   onSpeakText,
-  onOpenRegister,
+  onSignOut,
   onOpenAddHarvest,
   onOpenOrders,
   onNavigate,
@@ -110,20 +111,26 @@ export function HomeScreen({
       contentContainerStyle={styles.scrollContent}
       showsVerticalScrollIndicator={false}
     >
-      {/* Top Greeting Header (no notification icon) */}
+      {/* Top Greeting Header */}
       <View style={styles.topRow}>
-        <TouchableOpacity
-          activeOpacity={0.78}
-          style={styles.greetingCol}
-          onPress={onOpenRegister}
-        >
+        <View style={styles.greetingCol}>
           <Text style={styles.welcomeText}>{hCopy.welcome}</Text>
           <Text style={styles.farmerName} numberOfLines={1}>
             {farmerName || hCopy.defaultFarmerName}
           </Text>
-        </TouchableOpacity>
+        </View>
 
-        <LanguageToggle lang={lang} onChangeLang={onChangeLang} />
+        <View style={styles.topRightActions}>
+          <LanguageToggle lang={lang} onChangeLang={onChangeLang} />
+          <TouchableOpacity
+            accessibilityLabel={lang === 'bn' ? 'সাইন আউট' : 'Sign out'}
+            activeOpacity={0.8}
+            style={styles.signOutBtn}
+            onPress={onSignOut}
+          >
+            <LogOut color={COLORS.primaryDark} size={17} strokeWidth={2.2} />
+          </TouchableOpacity>
+        </View>
       </View>
 
       {firstPending && pendingDisplay ? (
@@ -277,6 +284,21 @@ const styles = StyleSheet.create({
   greetingCol: {
     flex: 1,
     gap: 1,
+  },
+  topRightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  signOutBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   welcomeText: {
     fontSize: 15,

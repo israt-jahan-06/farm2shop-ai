@@ -1,6 +1,119 @@
--- Ankur (Farm2Shop AI) - Basic Supabase Schema (No Auth MVP)
--- Run this in the Supabase SQL Editor to initialize tables for the core order flow.
+-- =============================================================================
+-- Ankur Monorepo — Shared Supabase Schema for Farmer, Buyer, and Rider Apps
+-- =============================================================================
+-- Run this SQL in your Supabase Dashboard -> SQL Editor.
+-- It creates:
+--   1. `public.profiles` linked to `auth.users` with role-scoped RLS & triggers
+--   2. `public.orders`, `public.buyer_orders`, `public.rider_trips`, `public.harvests`
+--      with authenticated RLS policies and Realtime publication enabled.
+-- =============================================================================
 
+-- 1. Profiles table shared across @krishi/farmer, @krishi/buyer, and @krishi/rider
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  role text not null check (role in ('farmer', 'buyer', 'rider')),
+  email text not null,
+  full_name text not null default '',
+  phone text,
+  location_area text,
+  shop_name text,
+  vehicle_info text,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+create index if not exists profiles_role_idx on public.profiles (role);
+
+alter table public.profiles enable row level security;
+
+drop policy if exists "Users can view their own profile" on public.profiles;
+create policy "Users can view their own profile"
+  on public.profiles
+  for select
+  to authenticated
+  using (auth.uid() = id);
+
+drop policy if exists "Users can insert their own profile" on public.profiles;
+create policy "Users can insert their own profile"
+  on public.profiles
+  for insert
+  to authenticated
+  with check (auth.uid() = id);
+
+drop policy if exists "Users can update their own profile" on public.profiles;
+create policy "Users can update their own profile"
+  on public.profiles
+  for update
+  to authenticated
+  using (auth.uid() = id)
+  with check (
+    auth.uid() = id
+    and role = (select p.role from public.profiles p where p.id = auth.uid())
+  );
+
+create or replace function public.set_profiles_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = timezone('utc', now());
+  return new;
+end;
+$$;
+
+drop trigger if exists profiles_set_updated_at on public.profiles;
+create trigger profiles_set_updated_at
+  before update on public.profiles
+  for each row
+  execute function public.set_profiles_updated_at();
+
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  user_role text;
+begin
+  user_role := coalesce(new.raw_user_meta_data ->> 'role', 'farmer');
+  if user_role not in ('farmer', 'buyer', 'rider') then
+    user_role := 'farmer';
+  end if;
+
+  insert into public.profiles (
+    id,
+    role,
+    email,
+    full_name,
+    phone,
+    location_area,
+    shop_name,
+    vehicle_info
+  )
+  values (
+    new.id,
+    user_role,
+    coalesce(new.email, ''),
+    coalesce(new.raw_user_meta_data ->> 'full_name', ''),
+    nullif(new.raw_user_meta_data ->> 'phone', ''),
+    nullif(new.raw_user_meta_data ->> 'location_area', ''),
+    nullif(new.raw_user_meta_data ->> 'shop_name', ''),
+    nullif(new.raw_user_meta_data ->> 'vehicle_info', '')
+  )
+  on conflict (id) do nothing;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row
+  execute function public.handle_new_user();
+
+-- 2. Core Order Flow Tables
 create table if not exists public.orders (
   id text primary key,
   product_id text not null check (product_id in ('potato', 'tomato', 'onion', 'eggplant')),
@@ -75,38 +188,31 @@ alter table public.harvests add column if not exists product_id text not null de
 alter table public.harvests add column if not exists farmer_name text not null default '';
 alter table public.harvests add column if not exists farmer_name_bn text not null default '';
 
-create table if not exists public.profiles (
-  id text primary key,
-  role text not null check (role in ('farmer', 'buyer', 'rider')),
-  name text not null,
-  phone text not null default '',
-  shop_name text not null default '',
-  vehicle text not null default '',
-  location text not null default '',
-  created_at timestamptz not null default now()
-);
-
--- Open RLS policies for non-auth MVP (replace with user-scoped policies when auth is added)
+-- Authenticated RLS policies for core order flow
 alter table public.orders enable row level security;
 alter table public.buyer_orders enable row level security;
 alter table public.rider_trips enable row level security;
 alter table public.harvests enable row level security;
-alter table public.profiles enable row level security;
 
 drop policy if exists "Allow anon all orders" on public.orders;
-create policy "Allow anon all orders" on public.orders for all using (true) with check (true);
+drop policy if exists "Allow authenticated all orders" on public.orders;
+create policy "Allow authenticated all orders"
+  on public.orders for all to authenticated using (true) with check (true);
 
 drop policy if exists "Allow anon all buyer_orders" on public.buyer_orders;
-create policy "Allow anon all buyer_orders" on public.buyer_orders for all using (true) with check (true);
+drop policy if exists "Allow authenticated all buyer_orders" on public.buyer_orders;
+create policy "Allow authenticated all buyer_orders"
+  on public.buyer_orders for all to authenticated using (true) with check (true);
 
 drop policy if exists "Allow anon all rider_trips" on public.rider_trips;
-create policy "Allow anon all rider_trips" on public.rider_trips for all using (true) with check (true);
+drop policy if exists "Allow authenticated all rider_trips" on public.rider_trips;
+create policy "Allow authenticated all rider_trips"
+  on public.rider_trips for all to authenticated using (true) with check (true);
 
 drop policy if exists "Allow anon all harvests" on public.harvests;
-create policy "Allow anon all harvests" on public.harvests for all using (true) with check (true);
-
-drop policy if exists "Allow anon all profiles" on public.profiles;
-create policy "Allow anon all profiles" on public.profiles for all using (true) with check (true);
+drop policy if exists "Allow authenticated all harvests" on public.harvests;
+create policy "Allow authenticated all harvests"
+  on public.harvests for all to authenticated using (true) with check (true);
 
 -- Enable Supabase Realtime for live cross-app order updates
 do $$
