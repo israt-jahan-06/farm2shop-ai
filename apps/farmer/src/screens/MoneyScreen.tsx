@@ -11,12 +11,12 @@ import { AlertTriangle, Star, Volume2 } from 'lucide-react-native';
 import {
   cardShadow,
   COLORS,
+  getOrderDisplay,
   heroShadow,
   Language,
+  Order,
   PRODUCT_IMAGES,
   TRANSLATIONS,
-  WEEKLY_EXPENSE,
-  WEEKLY_INCOME,
 } from '@krishi/shared';
 import { ScreenHeader } from '../components/ScreenHeader';
 import {
@@ -27,6 +27,7 @@ import {
 
 type MoneyScreenProps = {
   lang: Language;
+  orders: Order[];
   isSpeaking: boolean;
   onChangeLang: (lang: Language) => void;
   onBack: () => void;
@@ -38,6 +39,7 @@ type MoneyTab = 'order' | 'week';
 
 export function MoneyScreen({
   lang,
+  orders,
   isSpeaking,
   onChangeLang,
   onBack,
@@ -50,14 +52,19 @@ export function MoneyScreen({
   const f = FARMER_COPY[lang].money;
   const m = TRANSLATIONS[lang].money;
 
-  const profit = WEEKLY_INCOME - WEEKLY_EXPENSE;
-  const keptPct = Math.round((profit / WEEKLY_INCOME) * 100);
+  const acceptedOrders = orders.filter((o) => o.status === 'accepted');
+  const totalEarned = acceptedOrders.reduce((sum, o) => sum + o.payout, 0);
+  const latestOrder = acceptedOrders[0] ?? null;
+  const latestDisplay = latestOrder ? getOrderDisplay(latestOrder, lang) : null;
+  const keptPct = acceptedOrders.length > 0 ? 100 : 0;
 
-  const headerSubtitle = moneyTab === 'order' ? f.subtitleOrder : f.subtitleWeek;
-  const headerSpeech =
+  const headerSubtitle =
     moneyTab === 'order'
-      ? f.speech
-      : m.reportSpeech(WEEKLY_INCOME, WEEKLY_EXPENSE, profit, keptPct);
+      ? latestDisplay
+        ? `${latestDisplay.crop} • ${latestDisplay.shop}`
+        : f.subtitleOrder
+      : f.subtitleWeek;
+  const headerSpeech = m.reportSpeech(totalEarned, 0, totalEarned, keptPct);
 
   return (
     <View style={styles.screen}>
@@ -108,76 +115,80 @@ export function MoneyScreen({
       >
         {moneyTab === 'order' ? (
           <>
-            {/* Dark Green Hero Payment Card matching Screenshot 07 */}
+            {/* Dark Green Hero Payment Card */}
             <View style={styles.heroCard}>
               <Text style={styles.heroLabel}>{f.receivedLabel}</Text>
-              <Text style={styles.profitBig}>{f.receivedAmount}</Text>
-              <Text style={styles.heroSub}>{f.creditedNote}</Text>
+              <Text style={styles.profitBig}>
+                {formatFarmerCurrency(latestOrder?.payout ?? 0, lang)}
+              </Text>
+              <Text style={styles.heroSub}>
+                {latestDisplay
+                  ? `${latestDisplay.crop} • ${formatFarmerNumber(latestOrder!.kg, lang)} ${TRANSLATIONS[lang].orders.kgUnit}`
+                  : lang === 'bn'
+                    ? 'এখনো কোনো নিশ্চিত অর্ডার নেই'
+                    : 'No accepted orders yet'}
+              </Text>
             </View>
 
-            {/* White Calculation & Rating Card */}
+            {/* White Calculation Card */}
             <View style={styles.card}>
               <View style={styles.row}>
                 <Text style={styles.rowLabel}>{f.calcRow}</Text>
-                <Text style={styles.rowVal}>{f.calcVal}</Text>
-              </View>
-
-              <View style={styles.row}>
-                <Text style={[styles.rowLabel, { color: COLORS.peachText }]}>
-                  {f.damagedRow}
-                </Text>
-                <Text style={[styles.rowVal, { color: COLORS.peachText }]}>
-                  {f.damagedVal}
+                <Text style={styles.rowVal}>
+                  {formatFarmerCurrency(latestOrder?.payout ?? 0, lang)}
                 </Text>
               </View>
-
-              <View style={styles.divider} />
 
               <View style={styles.row}>
                 <Text style={styles.rowLabel}>{f.ratingRow}</Text>
                 <View style={styles.ratingRow}>
                   <Star color={COLORS.primary} fill={COLORS.primary} size={15} />
-                  <Text style={styles.rowVal}>{f.ratingVal}</Text>
+                  <Text style={styles.rowVal}>
+                    {acceptedOrders.length > 0 ? f.ratingVal : '—'}
+                  </Text>
                 </View>
               </View>
             </View>
 
-            {/* Soft Peach Deduction Explanation Card matching Screenshot 07 */}
-            <View style={styles.peachCard}>
-              <View style={styles.peachTitleRow}>
-                <AlertTriangle
-                  color={COLORS.peachText}
-                  size={18}
-                  strokeWidth={2.3}
-                />
-                <Text style={styles.peachTitle}>{f.deductTitle}</Text>
+            {latestOrder ? (
+              <View style={styles.peachCard}>
+                <View style={styles.peachTitleRow}>
+                  <AlertTriangle
+                    color={COLORS.peachText}
+                    size={18}
+                    strokeWidth={2.3}
+                  />
+                  <Text style={styles.peachTitle}>{f.deductTitle}</Text>
+                </View>
+                <Text style={styles.peachBody}>
+                  {latestDisplay?.shop} • {latestDisplay?.time}
+                </Text>
+
+                <TouchableOpacity
+                  activeOpacity={0.78}
+                  style={styles.audioRow}
+                  onPress={() => {
+                    setShowPhoto((v) => !v);
+                    onSpeak(headerSpeech);
+                  }}
+                >
+                  <Volume2
+                    color={COLORS.peachText}
+                    size={16}
+                    strokeWidth={2.3}
+                  />
+                  <Text style={styles.audioText}>{f.deductLink}</Text>
+                </TouchableOpacity>
+
+                {showPhoto ? (
+                  <Image
+                    source={PRODUCT_IMAGES[latestOrder.productId]}
+                    style={styles.damageThumb}
+                    resizeMode="cover"
+                  />
+                ) : null}
               </View>
-              <Text style={styles.peachBody}>{f.deductBody}</Text>
-
-              <TouchableOpacity
-                activeOpacity={0.78}
-                style={styles.audioRow}
-                onPress={() => {
-                  setShowPhoto((v) => !v);
-                  onSpeak(f.speech);
-                }}
-              >
-                <Volume2
-                  color={COLORS.peachText}
-                  size={16}
-                  strokeWidth={2.3}
-                />
-                <Text style={styles.audioText}>{f.deductLink}</Text>
-              </TouchableOpacity>
-
-              {showPhoto ? (
-                <Image
-                  source={PRODUCT_IMAGES.tomato}
-                  style={styles.damageThumb}
-                  resizeMode="cover"
-                />
-              ) : null}
-            </View>
+            ) : null}
 
             {/* Soft Sage Dispute Button */}
             <TouchableOpacity
@@ -190,7 +201,7 @@ export function MoneyScreen({
           </>
         ) : (
           <>
-            {/* Weekly Summary (preserved from previous design) */}
+            {/* Weekly Summary from live Supabase orders */}
             <View style={styles.heroCard}>
               <View style={styles.weekHeroTop}>
                 <Text style={styles.heroLabel}>{m.heroLabel}</Text>
@@ -201,11 +212,11 @@ export function MoneyScreen({
                 </View>
               </View>
               <Text style={styles.profitBig}>
-                {formatFarmerCurrency(profit, lang)}
+                {formatFarmerCurrency(totalEarned, lang)}
               </Text>
               <Text style={styles.heroSub}>
-                {m.earnedLabel(formatFarmerCurrency(WEEKLY_INCOME, lang))} •{' '}
-                {m.spentLabel(formatFarmerCurrency(WEEKLY_EXPENSE, lang))}
+                {m.earnedLabel(formatFarmerCurrency(totalEarned, lang))} •{' '}
+                {m.spentLabel(formatFarmerCurrency(0, lang))}
               </Text>
             </View>
 
@@ -215,14 +226,14 @@ export function MoneyScreen({
               <View style={styles.row}>
                 <Text style={styles.rowLabel}>{m.totalEarned}</Text>
                 <Text style={[styles.rowVal, { color: COLORS.primary }]}>
-                  {formatFarmerCurrency(WEEKLY_INCOME, lang)}
+                  {formatFarmerCurrency(totalEarned, lang)}
                 </Text>
               </View>
 
               <View style={styles.row}>
                 <Text style={styles.rowLabel}>{m.spentSeedsTransport}</Text>
                 <Text style={[styles.rowVal, { color: COLORS.peachText }]}>
-                  -{formatFarmerCurrency(WEEKLY_EXPENSE, lang)}
+                  {formatFarmerCurrency(0, lang)}
                 </Text>
               </View>
 
@@ -233,7 +244,7 @@ export function MoneyScreen({
                   {m.netProfit}
                 </Text>
                 <Text style={[styles.rowVal, { color: COLORS.primaryDark }]}>
-                  {formatFarmerCurrency(profit, lang)}
+                  {formatFarmerCurrency(totalEarned, lang)}
                 </Text>
               </View>
             </View>
@@ -241,27 +252,33 @@ export function MoneyScreen({
             <View style={styles.card}>
               <Text style={styles.sectionHeading}>{m.sourcesTitle}</Text>
 
-              <View style={styles.sourceRow}>
-                <View style={styles.sourceCol}>
-                  <Text style={styles.sourceTitle}>{m.cropDeliveries}</Text>
-                  <Text style={styles.sourceSub}>{m.cropDeliveriesSub}</Text>
-                </View>
-                <Text style={[styles.rowVal, { color: COLORS.primary }]}>
-                  +{formatFarmerCurrency(WEEKLY_INCOME, lang)}
+              {acceptedOrders.length === 0 ? (
+                <Text style={styles.sourceSub}>
+                  {lang === 'bn'
+                    ? 'কোনো নিশ্চিত অর্ডার পাওয়া যায়নি'
+                    : 'No accepted orders yet'}
                 </Text>
-              </View>
-
-              <View style={styles.divider} />
-
-              <View style={styles.sourceRow}>
-                <View style={styles.sourceCol}>
-                  <Text style={styles.sourceTitle}>{m.seedsTransport}</Text>
-                  <Text style={styles.sourceSub}>{m.seedsTransportSub}</Text>
-                </View>
-                <Text style={[styles.rowVal, { color: COLORS.peachText }]}>
-                  -{formatFarmerCurrency(WEEKLY_EXPENSE, lang)}
-                </Text>
-              </View>
+              ) : (
+                acceptedOrders.map((order) => {
+                  const d = getOrderDisplay(order, lang);
+                  return (
+                    <View key={order.id} style={styles.sourceRow}>
+                      <View style={styles.sourceCol}>
+                        <Text style={styles.sourceTitle}>
+                          {d.crop} • {formatFarmerNumber(order.kg, lang)}{' '}
+                          {TRANSLATIONS[lang].orders.kgUnit}
+                        </Text>
+                        <Text style={styles.sourceSub}>
+                          {d.shop} • {d.time}
+                        </Text>
+                      </View>
+                      <Text style={[styles.rowVal, { color: COLORS.primary }]}>
+                        +{formatFarmerCurrency(order.payout, lang)}
+                      </Text>
+                    </View>
+                  );
+                })
+              )}
             </View>
 
             <TouchableOpacity

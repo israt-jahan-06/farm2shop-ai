@@ -17,10 +17,11 @@ import {
 import {
   cardShadow,
   COLORS,
+  getOrderDisplay,
   heroShadow,
   Language,
   LanguageToggle,
-  OrderStatus,
+  Order,
   PRODUCT_IMAGES,
   Screen,
   TRANSLATIONS,
@@ -28,6 +29,7 @@ import {
 import {
   FARMER_COLORS,
   FARMER_COPY,
+  formatFarmerCurrency,
   formatFarmerNumber,
   ListedHarvest,
   OrdersSubTab,
@@ -36,7 +38,7 @@ import {
 type HomeScreenProps = {
   lang: Language;
   farmerName: string;
-  featuredOrderStatus: OrderStatus;
+  orders: Order[];
   orderPrepared: boolean;
   handoverDone: boolean;
   listedHarvests: ListedHarvest[];
@@ -51,7 +53,7 @@ type HomeScreenProps = {
 export function HomeScreen({
   lang,
   farmerName,
-  featuredOrderStatus,
+  orders,
   orderPrepared,
   handoverDone,
   listedHarvests,
@@ -65,22 +67,43 @@ export function HomeScreen({
   const t = TRANSLATIONS[lang];
   const hCopy = FARMER_COPY[lang].home;
 
-  const isPendingNewOrder = featuredOrderStatus === 'pending';
+  const pendingOrders = orders.filter((o) => o.status === 'pending');
+  const firstPending = pendingOrders[0] ?? null;
+  const firstAccepted = orders.find((o) => o.status === 'accepted') ?? null;
+  const acceptedTotalPayout = orders
+    .filter((o) => o.status === 'accepted')
+    .reduce((sum, o) => sum + o.payout, 0);
   const latestHarvest = listedHarvests[0];
+
+  const pendingDisplay = firstPending ? getOrderDisplay(firstPending, lang) : null;
+  const taskOrder = firstAccepted ?? firstPending;
+  const taskDisplay = taskOrder ? getOrderDisplay(taskOrder, lang) : null;
 
   const nextTaskTitle = handoverDone
     ? hCopy.nextTaskDoneTitle
     : orderPrepared
       ? hCopy.nextTaskPreparedTitle
-      : hCopy.nextTaskTitle;
+      : taskDisplay
+        ? `${taskDisplay.crop} • ${formatFarmerNumber(taskOrder!.kg, lang)} ${t.orders.kgUnit}`
+        : lang === 'bn'
+          ? 'এখনো কোনো কাজ নেই'
+          : 'No active tasks yet';
 
   const nextTaskSub = handoverDone
     ? hCopy.nextTaskDoneSub
     : orderPrepared
       ? hCopy.nextTaskPreparedSub
-      : hCopy.nextTaskSub;
+      : taskDisplay
+        ? `${taskDisplay.time} • ${taskDisplay.shop}`
+        : lang === 'bn'
+          ? 'নতুন অর্ডার এলে এখানে দেখাবে'
+          : 'Incoming shop orders will appear here';
 
-  const nextTaskTargetTab: OrdersSubTab = orderPrepared ? 'handover' : 'prepare';
+  const nextTaskTargetTab: OrdersSubTab = firstAccepted
+    ? orderPrepared
+      ? 'handover'
+      : 'prepare'
+    : 'new';
 
   return (
     <ScrollView
@@ -103,8 +126,8 @@ export function HomeScreen({
         <LanguageToggle lang={lang} onChangeLang={onChangeLang} />
       </View>
 
-      {isPendingNewOrder ? (
-        /* Case 1: New Order Pending (exact Image 3) */
+      {firstPending && pendingDisplay ? (
+        /* Live Pending Order Card */
         <TouchableOpacity
           activeOpacity={0.9}
           style={styles.goldCard}
@@ -113,7 +136,7 @@ export function HomeScreen({
           <View style={styles.goldTopRow}>
             <View style={styles.goldBadge}>
               <Text style={styles.goldBadgeText}>
-                {hCopy.newOrderBadge(1)}
+                {hCopy.newOrderBadge(pendingOrders.length)}
               </Text>
             </View>
 
@@ -121,7 +144,17 @@ export function HomeScreen({
               accessibilityLabel={t.listen}
               activeOpacity={0.8}
               style={styles.goldSpeakerBtn}
-              onPress={() => onSpeakText(hCopy.newOrderSpeech)}
+              onPress={() =>
+                onSpeakText(
+                  t.orders.itemSpeech(
+                    pendingDisplay.crop,
+                    formatFarmerNumber(firstPending.kg, lang),
+                    pendingDisplay.shop,
+                    firstPending.payout,
+                    pendingDisplay.time
+                  )
+                )
+              }
             >
               <Volume2 color={COLORS.text} size={18} strokeWidth={2.2} />
             </TouchableOpacity>
@@ -129,12 +162,14 @@ export function HomeScreen({
 
           <View style={styles.goldMiddleRow}>
             <View style={styles.goldTextCol}>
-              <Text style={styles.goldCropLabel}>{hCopy.needCropTitle}</Text>
-              <Text style={styles.goldWeight}>{hCopy.needCropWeight}</Text>
+              <Text style={styles.goldCropLabel}>{pendingDisplay.crop}</Text>
+              <Text style={styles.goldWeight}>
+                {formatFarmerNumber(firstPending.kg, lang)} {t.orders.kgUnit}
+              </Text>
             </View>
 
             <Image
-              source={PRODUCT_IMAGES.tomato}
+              source={PRODUCT_IMAGES[firstPending.productId]}
               style={styles.goldCrateImg}
               resizeMode="cover"
             />
@@ -142,14 +177,16 @@ export function HomeScreen({
 
           <View style={styles.goldBottomRow}>
             <View style={styles.goldBottomTextCol}>
-              <Text style={styles.goldPickup}>{hCopy.pickupTomorrow}</Text>
+              <Text style={styles.goldPickup}>
+                {pendingDisplay.time} • {pendingDisplay.shop}
+              </Text>
               <Text style={styles.goldViewDetails}>{hCopy.viewDetails}</Text>
             </View>
             <ArrowRight color={COLORS.text} size={20} strokeWidth={2.3} />
           </View>
         </TouchableOpacity>
       ) : (
-        /* Case 2: No Pending New Order (exact Image 2) */
+        /* No Pending New Order: Sell Harvest + Live Earnings Bento */
         <>
           <View style={styles.bentoRow}>
             <TouchableOpacity
@@ -171,7 +208,9 @@ export function HomeScreen({
             >
               <Package color={COLORS.primaryDark} size={24} strokeWidth={2.1} />
               <View style={styles.bentoBottom}>
-                <Text style={styles.moneyAmount}>{hCopy.savedMoneyAmount}</Text>
+                <Text style={styles.moneyAmount}>
+                  {formatFarmerCurrency(acceptedTotalPayout, lang)}
+                </Text>
                 <Text style={styles.moneyLabel}>{hCopy.savedMoneyLabel}</Text>
               </View>
             </TouchableOpacity>
@@ -195,7 +234,7 @@ export function HomeScreen({
         </>
       )}
 
-      {/* Next Task Section (shared in both states) */}
+      {/* Next Task Section */}
       <View style={styles.sectionBlock}>
         <Text style={styles.sectionTitle}>{hCopy.nextTaskHeading}</Text>
 
@@ -205,7 +244,7 @@ export function HomeScreen({
           onPress={() => onOpenOrders(nextTaskTargetTab)}
         >
           <Image
-            source={PRODUCT_IMAGES.tomato}
+            source={PRODUCT_IMAGES[taskOrder?.productId ?? 'tomato']}
             style={styles.taskImg}
             resizeMode="cover"
           />

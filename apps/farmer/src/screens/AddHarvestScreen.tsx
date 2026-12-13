@@ -1,27 +1,28 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Image,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { Camera, Check, Pencil, Volume2 } from 'lucide-react-native';
+import { Camera, Check, Mic, Volume2 } from 'lucide-react-native';
 import {
   cardShadow,
   COLORS,
   Language,
   PRODUCT_IMAGES,
+  ProductId,
+  startListening,
+  stopListening,
 } from '@krishi/shared';
 import { ScreenHeader } from '../components/ScreenHeader';
 import {
   FARMER_COPY,
-  formatFarmerCurrency,
   formatFarmerNumber,
-  HarvestDraft,
   ListedHarvest,
-  SAMPLE_HARVEST_DRAFTS,
 } from '../farmerContent';
 
 type AddHarvestScreenProps = {
@@ -33,6 +34,22 @@ type AddHarvestScreenProps = {
   onConfirmHarvest: (harvest: ListedHarvest) => void;
 };
 
+const CROP_OPTIONS: {
+  id: ProductId;
+  name: string;
+  nameBn: string;
+}[] = [
+  { id: 'tomato', name: 'Tomato', nameBn: 'টমেটো' },
+  { id: 'potato', name: 'Potato', nameBn: 'আলু' },
+  { id: 'onion', name: 'Onion', nameBn: 'পেঁয়াজ' },
+  { id: 'eggplant', name: 'Eggplant', nameBn: 'বেগুন' },
+];
+
+function toAsciiDigits(text: string): string {
+  const bnDigits = '০১২৩৪৫৬৭৮৯';
+  return text.replace(/[০-৯]/g, (ch) => String(bnDigits.indexOf(ch)));
+}
+
 export function AddHarvestScreen({
   lang,
   isSpeaking,
@@ -41,22 +58,94 @@ export function AddHarvestScreen({
   onSpeak,
   onConfirmHarvest,
 }: AddHarvestScreenProps) {
-  const [draftIndex, setDraftIndex] = useState(0);
+  const [productId, setProductId] = useState<ProductId | null>(null);
+  const [cropName, setCropName] = useState('');
+  const [kgText, setKgText] = useState('');
+  const [priceText, setPriceText] = useState('');
   const [hasPhoto, setHasPhoto] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [spokenText, setSpokenText] = useState<string | null>(null);
+  const [sttError, setSttError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const copy = FARMER_COPY[lang].addHarvest;
-  const draft: HarvestDraft = SAMPLE_HARVEST_DRAFTS[draftIndex];
+  const selectedPreset = CROP_OPTIONS.find((c) => c.id === productId) ?? null;
 
-  const cropName = lang === 'bn' ? draft.cropBn : draft.crop;
-  const quoteText = lang === 'bn' ? draft.quoteBn : draft.quote;
-  const kgDisplay = formatFarmerNumber(draft.kg, lang);
-  const priceDisplay = formatFarmerCurrency(draft.pricePerKg, lang);
+  useEffect(() => {
+    return () => {
+      stopListening();
+    };
+  }, []);
 
-  const handleCycleDraft = () => {
-    const nextIdx = (draftIndex + 1) % SAMPLE_HARVEST_DRAFTS.length;
-    setDraftIndex(nextIdx);
-    const next = SAMPLE_HARVEST_DRAFTS[nextIdx];
-    onSpeak(lang === 'bn' ? next.quoteBn : next.quote);
+  const handleSelectCrop = (crop: (typeof CROP_OPTIONS)[number]) => {
+    setProductId(crop.id);
+    setCropName(lang === 'bn' ? crop.nameBn : crop.name);
+    setFormError(null);
+  };
+
+  const handleVoiceInput = () => {
+    if (isListening) {
+      stopListening();
+      setIsListening(false);
+      return;
+    }
+
+    setSttError(null);
+    setFormError(null);
+    setIsListening(true);
+
+    startListening(lang, {
+      onInterim: (text) => setSpokenText(text),
+      onResult: (text) => {
+        setIsListening(false);
+        setSpokenText(text);
+        const lower = text.toLowerCase();
+
+        let matchedPreset: (typeof CROP_OPTIONS)[number] | null = null;
+        if (lower.includes('আলু') || lower.includes('potato')) {
+          matchedPreset = CROP_OPTIONS[1];
+        } else if (lower.includes('পেঁয়াজ') || lower.includes('onion')) {
+          matchedPreset = CROP_OPTIONS[2];
+        } else if (lower.includes('বেগুন') || lower.includes('eggplant')) {
+          matchedPreset = CROP_OPTIONS[3];
+        } else if (lower.includes('টমেটো') || lower.includes('tomato')) {
+          matchedPreset = CROP_OPTIONS[0];
+        }
+
+        if (matchedPreset) {
+          setProductId(matchedPreset.id);
+          setCropName(lang === 'bn' ? matchedPreset.nameBn : matchedPreset.name);
+        } else {
+          const cleanedName = toAsciiDigits(text)
+            .replace(/\d+/g, '')
+            .replace(/কেজি|kg|টাকা|taka|দাম|আছে/gi, '')
+            .trim();
+          if (cleanedName) {
+            setCropName(cleanedName);
+          }
+        }
+
+        const ascii = toAsciiDigits(text);
+        const nums = ascii.match(/\d+/g);
+        if (nums && nums[0]) {
+          const parsedKg = Number(nums[0]);
+          if (!Number.isNaN(parsedKg) && parsedKg > 0) {
+            setKgText(String(parsedKg));
+          }
+        }
+        if (nums && nums[1]) {
+          const parsedPrice = Number(nums[1]);
+          if (!Number.isNaN(parsedPrice) && parsedPrice > 0) {
+            setPriceText(String(parsedPrice));
+          }
+        }
+      },
+      onError: (msg) => {
+        setIsListening(false);
+        setSttError(msg);
+      },
+      onEnd: () => setIsListening(false),
+    });
   };
 
   const handleTogglePhoto = () => {
@@ -65,12 +154,48 @@ export function AddHarvestScreen({
   };
 
   const handleConfirm = () => {
+    const trimmedCrop = cropName.trim();
+    const kgNum = Number(toAsciiDigits(kgText).replace(/[^\d.]/g, ''));
+    const priceNum = Number(toAsciiDigits(priceText).replace(/[^\d.]/g, ''));
+
+    if (!trimmedCrop || !Number.isFinite(kgNum) || kgNum <= 0 || !Number.isFinite(priceNum) || priceNum <= 0) {
+      setFormError(
+        lang === 'bn'
+          ? 'অনুগ্রহ করে ফসলের নাম, সঠিক পরিমাণ (কেজি) এবং কেজি প্রতি দাম দিন।'
+          : 'Please enter crop name, quantity (kg), and price per kg.'
+      );
+      return;
+    }
+
+    setFormError(null);
+    const resolvedId: ProductId = productId ?? 'tomato';
+    const cropEn = selectedPreset ? selectedPreset.name : trimmedCrop;
+    const cropBn = selectedPreset ? selectedPreset.nameBn : trimmedCrop;
+
     onConfirmHarvest({
-      ...draft,
+      id: `h-${Date.now()}`,
+      productId: resolvedId,
+      crop: cropEn,
+      cropBn,
+      kg: Math.round(kgNum),
+      pricePerKg: Math.round(priceNum),
+      quote: `${Math.round(kgNum)} kg ${cropEn}`,
+      quoteBn: `${formatFarmerNumber(Math.round(kgNum), 'bn')} কেজি ${cropBn}`,
       hasPhoto,
       listedAt: new Date().toISOString(),
     });
   };
+
+  const promptTitle = spokenText
+    ? copy.youSaid
+    : lang === 'bn'
+      ? 'ভয়েসে ফসল যোগ করুন'
+      : 'Speak to fill details';
+  const promptBody =
+    spokenText ||
+    (lang === 'bn'
+      ? 'মাইকে চাপ দিয়ে ফসলের নাম, পরিমাণ ও দাম বলুন অথবা নিচে লিখুন।'
+      : 'Tap the mic to speak crop, quantity & price, or enter below.');
 
   return (
     <View style={styles.screen}>
@@ -81,40 +206,137 @@ export function AddHarvestScreen({
         isSpeaking={isSpeaking}
         onChangeLang={onChangeLang}
         onBack={onBack}
-        onSpeakPress={() => onSpeak(`${copy.youSaid}: ${quoteText}`)}
+        onSpeakPress={() => onSpeak(promptBody)}
       />
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
       >
-        {/* Soft Sage Voice Transcript Card */}
         <TouchableOpacity
           activeOpacity={0.84}
           style={styles.transcriptCard}
-          onPress={() => onSpeak(quoteText)}
+          onPress={() => onSpeak(promptBody)}
         >
           <View style={styles.speakerBadge}>
             <Volume2 color={COLORS.primaryDark} size={20} strokeWidth={2.2} />
           </View>
           <View style={styles.transcriptCol}>
-            <Text style={styles.youSaidLabel}>{copy.youSaid}</Text>
-            <Text style={styles.quoteText}>{quoteText}</Text>
+            <Text style={styles.youSaidLabel}>{promptTitle}</Text>
+            <Text style={spokenText ? styles.quoteText : styles.promptSubText}>
+              {promptBody}
+            </Text>
           </View>
         </TouchableOpacity>
 
-        {/* White Crop Preview & Large Hero Photo Card */}
-        <View style={styles.previewCard}>
-          <View style={styles.imageFrame}>
-            <Image
-              source={PRODUCT_IMAGES[draft.productId]}
-              style={styles.cropImage}
-              resizeMode="cover"
-            />
+        {sttError ? (
+          <Text style={styles.errorText}>{sttError}</Text>
+        ) : null}
 
+        {/* Quick Crop Chips (none preselected) */}
+        <View style={styles.cropRow}>
+          {CROP_OPTIONS.map((crop) => {
+            const active = crop.id === productId;
+            return (
+              <TouchableOpacity
+                key={crop.id}
+                activeOpacity={0.82}
+                style={[styles.cropPill, active && styles.cropPillActive]}
+                onPress={() => handleSelectCrop(crop)}
+              >
+                <Text
+                  style={[styles.cropPillText, active && styles.cropPillTextActive]}
+                >
+                  {lang === 'bn' ? crop.nameBn : crop.name}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        <View style={styles.previewCard}>
+          {productId ? (
+            <View style={styles.imageFrame}>
+              <Image
+                source={PRODUCT_IMAGES[productId]}
+                style={styles.cropImage}
+                resizeMode="cover"
+              />
+
+              <TouchableOpacity
+                activeOpacity={0.84}
+                style={[styles.photoBtn, hasPhoto && styles.photoBtnDone]}
+                onPress={handleTogglePhoto}
+              >
+                {hasPhoto ? (
+                  <Check color={COLORS.primaryDark} size={16} strokeWidth={2.5} />
+                ) : (
+                  <Camera color={COLORS.primaryDark} size={16} strokeWidth={2.2} />
+                )}
+                <Text style={styles.photoBtnText}>
+                  {hasPhoto ? copy.photoAdded : copy.addPhoto}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
+          <View style={styles.fieldGroup}>
+            <Text style={styles.fieldLabel}>
+              {lang === 'bn' ? 'ফসলের নাম' : 'Crop Name'}
+            </Text>
+            <TextInput
+              style={styles.input}
+              value={cropName}
+              onChangeText={(val) => {
+                setCropName(val);
+                setFormError(null);
+              }}
+              placeholder={lang === 'bn' ? 'যেমন: টমেটো' : 'e.g. Tomato'}
+              placeholderTextColor={COLORS.textMuted}
+            />
+          </View>
+
+          <View style={styles.twoColRow}>
+            <View style={[styles.fieldGroup, { flex: 1 }]}>
+              <Text style={styles.fieldLabel}>
+                {lang === 'bn' ? 'পরিমাণ (কেজি)' : 'Quantity (kg)'}
+              </Text>
+              <TextInput
+                style={styles.input}
+                value={kgText}
+                onChangeText={(val) => {
+                  setKgText(val);
+                  setFormError(null);
+                }}
+                keyboardType="numeric"
+                placeholder={lang === 'bn' ? 'যেমন: ৫০' : 'e.g. 50'}
+                placeholderTextColor={COLORS.textMuted}
+              />
+            </View>
+
+            <View style={[styles.fieldGroup, { flex: 1 }]}>
+              <Text style={styles.fieldLabel}>
+                {lang === 'bn' ? 'দাম (৳ / কেজি)' : 'Price (৳ / kg)'}
+              </Text>
+              <TextInput
+                style={styles.input}
+                value={priceText}
+                onChangeText={(val) => {
+                  setPriceText(val);
+                  setFormError(null);
+                }}
+                keyboardType="numeric"
+                placeholder={lang === 'bn' ? 'যেমন: ৪০' : 'e.g. 40'}
+                placeholderTextColor={COLORS.textMuted}
+              />
+            </View>
+          </View>
+
+          {!productId ? (
             <TouchableOpacity
               activeOpacity={0.84}
-              style={[styles.photoBtn, hasPhoto && styles.photoBtnDone]}
+              style={[styles.photoInlineBtn, hasPhoto && styles.photoBtnDone]}
               onPress={handleTogglePhoto}
             >
               {hasPhoto ? (
@@ -126,34 +348,31 @@ export function AddHarvestScreen({
                 {hasPhoto ? copy.photoAdded : copy.addPhoto}
               </Text>
             </TouchableOpacity>
-          </View>
+          ) : null}
 
-          <View style={styles.detailsRow}>
-            <View style={styles.detailCol}>
-              <Text style={styles.detailPrimary}>{cropName}</Text>
-              <Text style={styles.detailSub}>{copy.harvestedToday}</Text>
-            </View>
-
-            <View style={[styles.detailCol, styles.detailColRight]}>
-              <Text style={styles.detailPrimary}>
-                {kgDisplay} {copy.kgUnit}
-              </Text>
-              <Text style={styles.detailSub}>{copy.rateLabel(priceDisplay)}</Text>
-            </View>
-          </View>
+          {formError ? <Text style={styles.errorText}>{formError}</Text> : null}
         </View>
 
-        {/* Retry Voice Button */}
         <TouchableOpacity
           activeOpacity={0.82}
-          style={styles.retryBtn}
-          onPress={handleCycleDraft}
+          style={[
+            styles.retryBtn,
+            isListening && { borderWidth: 2, borderColor: COLORS.primaryDark },
+          ]}
+          onPress={handleVoiceInput}
         >
-          <Pencil color={COLORS.text} size={17} strokeWidth={2.2} />
-          <Text style={styles.retryBtnText}>{copy.retryVoice}</Text>
+          <Mic color={COLORS.primaryDark} size={18} strokeWidth={2.2} />
+          <Text style={styles.retryBtnText}>
+            {isListening
+              ? lang === 'bn'
+                ? 'শুনছি... বলুন'
+                : 'Listening... speak crop & kg'
+              : lang === 'bn'
+                ? 'ভয়েসে ফসল, পরিমাণ ও দাম বলুন'
+                : 'Speak crop, quantity & price'}
+          </Text>
         </TouchableOpacity>
 
-        {/* Confirm & List Primary Button */}
         <TouchableOpacity
           activeOpacity={0.86}
           style={styles.confirmBtn}
@@ -202,20 +421,51 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
   },
   quoteText: {
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: '900',
     color: COLORS.text,
+  },
+  promptSubText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: COLORS.textSecondary,
+    lineHeight: 19,
+  },
+  cropRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  cropPill: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  cropPillActive: {
+    backgroundColor: COLORS.primaryDark,
+    borderColor: COLORS.primaryDark,
+  },
+  cropPillText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: COLORS.textSecondary,
+  },
+  cropPillTextActive: {
+    color: COLORS.white,
   },
   previewCard: {
     backgroundColor: COLORS.surface,
     borderRadius: 26,
     padding: 16,
-    gap: 16,
+    gap: 14,
     ...cardShadow,
   },
   imageFrame: {
     width: '100%',
-    height: 200,
+    height: 170,
     borderRadius: 20,
     overflow: 'hidden',
     backgroundColor: COLORS.surfaceWarm,
@@ -238,6 +488,15 @@ const styles = StyleSheet.create({
     gap: 6,
     ...cardShadow,
   },
+  photoInlineBtn: {
+    backgroundColor: COLORS.primarySoft,
+    borderRadius: 14,
+    height: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
   photoBtnDone: {
     backgroundColor: '#D6EAD2',
   },
@@ -246,29 +505,33 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: COLORS.primaryDark,
   },
-  detailsRow: {
+  fieldGroup: {
+    gap: 6,
+  },
+  fieldLabel: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+  },
+  twoColRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    gap: 12,
-    paddingHorizontal: 4,
+    gap: 10,
   },
-  detailCol: {
-    flex: 1,
-    gap: 3,
-  },
-  detailColRight: {
-    alignItems: 'flex-end',
-  },
-  detailPrimary: {
-    fontSize: 22,
-    fontWeight: '900',
+  input: {
+    backgroundColor: COLORS.bg,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 12,
+    height: 46,
+    fontSize: 15,
+    fontWeight: '700',
     color: COLORS.text,
   },
-  detailSub: {
-    fontSize: 13,
+  errorText: {
+    fontSize: 12.5,
     fontWeight: '700',
-    color: COLORS.textMuted,
+    color: COLORS.danger,
   },
   retryBtn: {
     backgroundColor: COLORS.surface,

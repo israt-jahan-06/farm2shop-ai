@@ -9,7 +9,6 @@ import {
 } from 'lucide-react-native';
 import {
   BUYER_COLORS,
-  BUYER_STORE,
   BUYER_TRANSLATIONS,
   buyerCardShadow,
   BuyerOrder,
@@ -46,6 +45,7 @@ export function BuyerHomeScreen({
   const h = b.home;
   const activeOrders = orders.filter((o) => o.status === 'active');
   const nextOrder = activeOrders[0] ?? orders[0];
+  const totalSpend = orders.reduce((sum, o) => sum + o.total, 0);
 
   return (
     <View style={styles.screen}>
@@ -71,7 +71,7 @@ export function BuyerHomeScreen({
           <View style={styles.kpiCard}>
             <Text style={styles.kpiLabel}>{h.todaySpend}</Text>
             <Text style={styles.kpiValue}>
-              {formatCurrency(BUYER_STORE.todaySpend)}
+              {formatCurrency(totalSpend)}
             </Text>
           </View>
 
@@ -150,12 +150,31 @@ export function BuyerHomeScreen({
               <Text style={styles.deliverySub}>
                 {lang === 'bn' ? nextOrder.slotBn : nextOrder.slot}
               </Text>
-              <Text style={styles.deliveryFarmers}>{h.farmersSummary}</Text>
+              <Text style={styles.deliveryFarmers}>
+                {lang === 'bn' ? nextOrder.farmerNameBn : nextOrder.farmerName} •{' '}
+                {formatCurrency(nextOrder.total)}
+              </Text>
             </View>
 
             <ChevronRight color={BUYER_COLORS.navy} size={18} strokeWidth={2.3} />
           </TouchableOpacity>
-        ) : null}
+        ) : (
+          <View style={styles.storeDeliveryCard}>
+            <View style={styles.truckBadge}>
+              <Truck color={BUYER_COLORS.navy} size={22} strokeWidth={2.2} />
+            </View>
+            <View style={styles.deliveryBody}>
+              <Text style={styles.deliveryTitle}>
+                {lang === 'bn' ? 'এখনো কোনো অর্ডার নেই' : 'No orders yet'}
+              </Text>
+              <Text style={styles.deliverySub}>
+                {lang === 'bn'
+                  ? 'নতুন চাহিদা তৈরি করে অর্ডার শুরু করুন।'
+                  : 'Create a new request to start sourcing.'}
+              </Text>
+            </View>
+          </View>
+        )}
 
         <TouchableOpacity
           activeOpacity={0.88}

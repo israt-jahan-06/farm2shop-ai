@@ -19,16 +19,21 @@ import {
 } from 'lucide-react-native';
 import {
   BUYER_COLORS,
-  BUYER_STORE,
   BUYER_TRANSLATIONS,
   buyerCardShadow,
   Language,
   SUPPORT_PHONE,
+  useLiveLocation,
 } from '@krishi/shared';
 import { BuyerHeader } from '../components/BuyerHeader';
 
 type BuyerStoreScreenProps = {
   lang: Language;
+  storeProfile: {
+    shopName: string;
+    ownerName: string;
+    phone: string;
+  };
   isSpeaking: boolean;
   onChangeLang: (lang: Language) => void;
   onMicPress: () => void;
@@ -37,6 +42,7 @@ type BuyerStoreScreenProps = {
 
 export function BuyerStoreScreen({
   lang,
+  storeProfile,
   isSpeaking,
   onChangeLang,
   onMicPress,
@@ -44,6 +50,7 @@ export function BuyerStoreScreen({
 }: BuyerStoreScreenProps) {
   const [readAloudEnabled, setReadAloudEnabled] = useState(true);
   const [viewMode, setViewMode] = useState<'simple' | 'detailed'>('simple');
+  const location = useLiveLocation('buyer', lang);
 
   const b = BUYER_TRANSLATIONS[lang];
   const s = b.store;
@@ -79,16 +86,15 @@ export function BuyerStoreScreen({
             <Store color={BUYER_COLORS.navy} size={22} strokeWidth={2.2} />
           </View>
           <View style={styles.storeBody}>
-            <Text style={styles.storeName}>
-              {lang === 'bn' ? BUYER_STORE.nameBn : BUYER_STORE.name}
-            </Text>
+            <Text style={styles.storeName}>{storeProfile.shopName}</Text>
             <Text style={styles.storeBranch}>
-              {lang === 'bn' ? BUYER_STORE.branchBn : BUYER_STORE.branch}
+              {location.areaLabel}
+              {storeProfile.phone ? ` • +880 ${storeProfile.phone}` : ''}
             </Text>
           </View>
           <TouchableOpacity
             style={styles.editBtn}
-            onPress={() => onSpeak(lang === 'bn' ? BUYER_STORE.nameBn : BUYER_STORE.name)}
+            onPress={() => onSpeak(storeProfile.shopName)}
           >
             <Pencil color={BUYER_COLORS.navy} size={16} strokeWidth={2.2} />
           </TouchableOpacity>

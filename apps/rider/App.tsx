@@ -1,16 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import { Platform, SafeAreaView, StatusBar, StyleSheet, View } from 'react-native';
-import * as Speech from 'expo-speech';
 import {
   advanceRiderTripStage,
   fetchRiderTrips,
-  INITIAL_RIDER_TRIPS,
   Language,
   RIDER_COLORS,
   RIDER_TRANSLATIONS,
   RiderTab,
   RiderTrip,
   RiderTripStage,
+  speakText,
+  stopSpeaking,
+  subscribeToTableChanges,
 } from '@krishi/shared';
 import { RiderBottomNav } from './src/components/RiderBottomNav';
 import { RiderAuthScreen } from './src/screens/RiderAuthScreen';
@@ -27,10 +28,15 @@ const NEXT_STAGE: Record<RiderTripStage, RiderTripStage> = {
 
 export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [riderProfile, setRiderProfile] = useState({
+    riderName: 'চালক',
+    phone: '',
+    vehicle: 'পিকআপ ভ্যান',
+  });
   const [lang, setLang] = useState<Language>('bn');
   const [tab, setTab] = useState<RiderTab>('trips');
-  const [trips, setTrips] = useState<RiderTrip[]>(INITIAL_RIDER_TRIPS);
-  const [selectedTripId, setSelectedTripId] = useState(INITIAL_RIDER_TRIPS[0].id);
+  const [trips, setTrips] = useState<RiderTrip[]>([]);
+  const [selectedTripId, setSelectedTripId] = useState('');
   const [isSpeaking, setIsSpeaking] = useState(false);
 
   const t = RIDER_TRANSLATIONS[lang];
@@ -39,31 +45,39 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    fetchRiderTrips().then((rows) => {
-      if (active && rows.length > 0) {
-        setTrips(rows);
-        setSelectedTripId(rows[0].id);
-      }
-    });
+    const loadTrips = () => {
+      fetchRiderTrips()
+        .then((rows) => {
+          if (!active) return;
+          setTrips(rows);
+          if (rows.length > 0) {
+            setSelectedTripId((prev) => prev || rows[0].id);
+          }
+        })
+        .catch(() => {
+          // Keep current state on transient network error
+        });
+    };
+
+    loadTrips();
+    const unsubscribe = subscribeToTableChanges('rider_trips', loadTrips);
+
     return () => {
       active = false;
-      Speech.stop();
+      unsubscribe();
+      stopSpeaking();
     };
   }, []);
 
   const stopSpeech = () => {
-    Speech.stop();
+    stopSpeaking();
     setIsSpeaking(false);
   };
 
   const speak = (text: string, speechLang: Language = lang) => {
-    Speech.stop();
-    setIsSpeaking(true);
-    Speech.speak(text, {
-      language: speechLang === 'bn' ? 'bn-BD' : 'en-US',
-      rate: 0.92,
+    speakText(text, speechLang, {
+      onStart: () => setIsSpeaking(true),
       onDone: () => setIsSpeaking(false),
-      onStopped: () => setIsSpeaking(false),
       onError: () => setIsSpeaking(false),
     });
   };
@@ -108,7 +122,10 @@ export default function App() {
         <RiderAuthScreen
           lang={lang}
           onChangeLang={handleChangeLang}
-          onAuthenticated={() => setIsAuthenticated(true)}
+          onAuthenticated={(profile) => {
+            setRiderProfile(profile);
+            setIsAuthenticated(true);
+          }}
         />
       </SafeAreaView>
     );
@@ -123,6 +140,7 @@ export default function App() {
           <RiderHomeScreen
             lang={lang}
             trips={trips}
+            riderProfile={riderProfile}
             isSpeaking={isSpeaking}
             onChangeLang={handleChangeLang}
             onSpeak={handleToggleSpeak}
@@ -148,6 +166,7 @@ export default function App() {
         {tab === 'earnings' && (
           <RiderEarningsScreen
             lang={lang}
+            trips={trips}
             isSpeaking={isSpeaking}
             onChangeLang={handleChangeLang}
             onBack={() => setTab('trips')}

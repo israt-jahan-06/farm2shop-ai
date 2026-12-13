@@ -109,3 +109,15 @@ export type FarmerMatch = {
   pricePerKg: number;
   selected: boolean;
 };
+
+export type HarvestListing = {
+  id: string;
+  productId: ProductId;
+  crop: string;
+  cropBn: string;
+  kg: number;
+  pricePerKg: number;
+  farmerName: string;
+  farmerNameBn: string;
+  createdAt?: string;
+};

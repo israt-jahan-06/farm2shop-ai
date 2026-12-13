@@ -153,12 +153,11 @@ type ReceiveViewProps = {
 export function BuyerReceiveView({ lang, order, onConfirmPay }: ReceiveViewProps) {
   const oT = BUYER_TRANSLATIONS[lang].orders;
   const [qrVerified, setQrVerified] = useState(true);
-  const [tomatoSpoiled, setTomatoSpoiled] = useState(2);
-  const [potatoSpoiled, setPotatoSpoiled] = useState(0);
+  const [spoiledKg, setSpoiledKg] = useState(0);
 
-  const tomatoGood = Math.max(0, 80 - tomatoSpoiled);
-  const potatoGood = Math.max(0, 120 - potatoSpoiled);
-  const creditAmount = tomatoSpoiled * 60 + potatoSpoiled * 32;
+  const goodKg = Math.max(0, order.kg - spoiledKg);
+  const unitPrice = order.kg > 0 ? Math.round(order.total / order.kg) : 0;
+  const creditAmount = spoiledKg * unitPrice;
 
   return (
     <>
@@ -182,73 +181,35 @@ export function BuyerReceiveView({ lang, order, onConfirmPay }: ReceiveViewProps
         ) : null}
       </TouchableOpacity>
 
-      {/* Tomato Quality Counter */}
+      {/* Dynamic Order Quality Counter */}
       <View style={styles.card}>
         <View style={styles.qcRow}>
           <View style={styles.qcLeft}>
             <Text style={styles.qcTitle}>
-              {lang === 'bn' ? 'টমেটো' : 'Tomato'}
+              {lang === 'bn' ? order.titleBn : order.title}
             </Text>
-            <Text style={styles.qcSub}>{oT.deliveredLabel(80)}</Text>
+            <Text style={styles.qcSub}>{oT.deliveredLabel(order.kg)}</Text>
           </View>
 
           <View style={styles.qcBadges}>
             <View style={styles.goodBox}>
               <Text style={styles.goodLabel}>{oT.goodLabel}</Text>
-              <Text style={styles.goodVal}>{formatNumber(tomatoGood)}</Text>
+              <Text style={styles.goodVal}>{formatNumber(goodKg)}</Text>
             </View>
 
             <View style={styles.spoiledBox}>
               <Text style={styles.spoiledLabel}>{oT.spoiledLabel}</Text>
               <View style={styles.miniStepRow}>
                 <TouchableOpacity
-                  onPress={() => setTomatoSpoiled((v) => Math.max(0, v - 1))}
+                  onPress={() => setSpoiledKg((v) => Math.max(0, v - 1))}
                 >
                   <Minus color={BUYER_COLORS.peachText} size={14} strokeWidth={2.5} />
                 </TouchableOpacity>
                 <Text style={styles.spoiledVal}>
-                  {formatNumber(tomatoSpoiled)}
+                  {formatNumber(spoiledKg)}
                 </Text>
                 <TouchableOpacity
-                  onPress={() => setTomatoSpoiled((v) => Math.min(20, v + 1))}
-                >
-                  <Plus color={BUYER_COLORS.peachText} size={14} strokeWidth={2.5} />
-                </TouchableOpacity>
-              </View>
-            </View>
-          </View>
-        </View>
-
-        <View style={styles.divider} />
-
-        {/* Potato Quality Counter */}
-        <View style={styles.qcRow}>
-          <View style={styles.qcLeft}>
-            <Text style={styles.qcTitle}>
-              {lang === 'bn' ? 'আলু' : 'Potato'}
-            </Text>
-            <Text style={styles.qcSub}>{oT.deliveredLabel(120)}</Text>
-          </View>
-
-          <View style={styles.qcBadges}>
-            <View style={styles.goodBox}>
-              <Text style={styles.goodLabel}>{oT.goodLabel}</Text>
-              <Text style={styles.goodVal}>{formatNumber(potatoGood)}</Text>
-            </View>
-
-            <View style={styles.spoiledBox}>
-              <Text style={styles.spoiledLabel}>{oT.spoiledLabel}</Text>
-              <View style={styles.miniStepRow}>
-                <TouchableOpacity
-                  onPress={() => setPotatoSpoiled((v) => Math.max(0, v - 1))}
-                >
-                  <Minus color={BUYER_COLORS.peachText} size={14} strokeWidth={2.5} />
-                </TouchableOpacity>
-                <Text style={styles.spoiledVal}>
-                  {formatNumber(potatoSpoiled)}
-                </Text>
-                <TouchableOpacity
-                  onPress={() => setPotatoSpoiled((v) => Math.min(20, v + 1))}
+                  onPress={() => setSpoiledKg((v) => Math.min(order.kg, v + 1))}
                 >
                   <Plus color={BUYER_COLORS.peachText} size={14} strokeWidth={2.5} />
                 </TouchableOpacity>

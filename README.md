@@ -68,5 +68,5 @@ npm run typecheck
 
 Copy `.env.example` to `.env` (or configure in Vercel) to enable live persistence and Mapbox routing:
 
-- `EXPO_PUBLIC_SUPABASE_URL` & `EXPO_PUBLIC_SUPABASE_ANON_KEY`: Connects `orders`, `buyer_orders`, `rider_trips`, and `harvests` via [orderService.ts](file:///home/madcoderme/Projects/farm2shop-ai/packages/shared/src/services/orderService.ts) (auth left disabled for now; schema in [schema.sql](file:///home/madcoderme/Projects/farm2shop-ai/supabase/schema.sql)). Falls back to mock data when unset.
+- `EXPO_PUBLIC_SUPABASE_URL` & `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (also accepts `EXPO_PUBLIC_SUPABASE_ANON_KEY` as fallback): Connects `orders`, `buyer_orders`, `rider_trips`, and `harvests` via [orderService.ts](file:///home/madcoderme/Projects/farm2shop-ai/packages/shared/src/services/orderService.ts) (auth left disabled for now; schema in [schema.sql](file:///home/madcoderme/Projects/farm2shop-ai/supabase/schema.sql)). Falls back to mock data when unset.
 - `EXPO_PUBLIC_MAPBOX_TOKEN`: Enables Mapbox Directions API + Static Route Maps in [RouteMapCard.tsx](file:///home/madcoderme/Projects/farm2shop-ai/packages/shared/src/components/RouteMapCard.tsx) for Buyer delivery tracking and Rider trip routes. Falls back to the built-in route view when unset.

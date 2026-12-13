@@ -79,7 +79,9 @@ export function RiderTripScreen({
         onBack={onBack}
         onSpeakPress={() =>
           onSpeak(
-            `${lang === 'bn' ? trip.cropBn : trip.crop}, ${trip.kg} kg. ${ctaLabel}`
+            `${lang === 'bn' ? trip.cropBn : trip.crop}, ${trip.kg} ${
+              lang === 'bn' ? 'কেজি' : 'kg'
+            }. ${ctaLabel}`
           )
         }
       />

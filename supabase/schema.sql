@@ -61,10 +61,28 @@ create table if not exists public.rider_trips (
 
 create table if not exists public.harvests (
   id text primary key,
+  product_id text not null default 'tomato' check (product_id in ('potato', 'tomato', 'onion', 'eggplant')),
   crop text not null,
   crop_bn text not null,
   kg integer not null,
   price_per_kg integer not null,
+  farmer_name text not null default '',
+  farmer_name_bn text not null default '',
+  created_at timestamptz not null default now()
+);
+
+alter table public.harvests add column if not exists product_id text not null default 'tomato';
+alter table public.harvests add column if not exists farmer_name text not null default '';
+alter table public.harvests add column if not exists farmer_name_bn text not null default '';
+
+create table if not exists public.profiles (
+  id text primary key,
+  role text not null check (role in ('farmer', 'buyer', 'rider')),
+  name text not null,
+  phone text not null default '',
+  shop_name text not null default '',
+  vehicle text not null default '',
+  location text not null default '',
   created_at timestamptz not null default now()
 );
 
@@ -73,6 +91,7 @@ alter table public.orders enable row level security;
 alter table public.buyer_orders enable row level security;
 alter table public.rider_trips enable row level security;
 alter table public.harvests enable row level security;
+alter table public.profiles enable row level security;
 
 drop policy if exists "Allow anon all orders" on public.orders;
 create policy "Allow anon all orders" on public.orders for all using (true) with check (true);
@@ -85,3 +104,35 @@ create policy "Allow anon all rider_trips" on public.rider_trips for all using (
 
 drop policy if exists "Allow anon all harvests" on public.harvests;
 create policy "Allow anon all harvests" on public.harvests for all using (true) with check (true);
+
+drop policy if exists "Allow anon all profiles" on public.profiles;
+create policy "Allow anon all profiles" on public.profiles for all using (true) with check (true);
+
+-- Enable Supabase Realtime for live cross-app order updates
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = 'orders'
+  ) then
+    alter publication supabase_realtime add table public.orders;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = 'buyer_orders'
+  ) then
+    alter publication supabase_realtime add table public.buyer_orders;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = 'rider_trips'
+  ) then
+    alter publication supabase_realtime add table public.rider_trips;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = 'harvests'
+  ) then
+    alter publication supabase_realtime add table public.harvests;
+  end if;
+end $$;

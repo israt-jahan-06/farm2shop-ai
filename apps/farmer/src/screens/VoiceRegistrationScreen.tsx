@@ -1,20 +1,23 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Animated,
   Easing,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { Check, MapPin, Mic, Smartphone, Volume2, X } from 'lucide-react-native';
+import { Check, MapPin, Mic, Phone, Smartphone, User, Volume2, X } from 'lucide-react-native';
 import Svg, { Circle, Ellipse, Path, Rect } from 'react-native-svg';
 import {
   cardShadow,
   COLORS,
   Language,
   LanguageToggle,
+  startListening,
+  stopListening,
   useLiveLocation,
 } from '@krishi/shared';
 import { FARMER_COPY } from '../farmerContent';
@@ -24,7 +27,7 @@ type VoiceRegistrationScreenProps = {
   initialName: string;
   onChangeLang: (lang: Language) => void;
   onSpeak: (text: string) => void;
-  onComplete: (farmerName: string) => void;
+  onComplete: (profile: { name: string; phone: string }) => void;
   onSkip: () => void;
 };
 
@@ -79,7 +82,6 @@ function FarmerPortraitIllustration() {
 
 export function VoiceRegistrationScreen({
   lang,
-  initialName,
   onChangeLang,
   onSpeak,
   onComplete,
@@ -89,17 +91,43 @@ export function VoiceRegistrationScreen({
   const location = useLiveLocation('farmer', lang);
   const [stepIndex, setStepIndex] = useState(0);
   const [isListeningStep, setIsListeningStep] = useState(false);
+  const [liveTranscript, setLiveTranscript] = useState<string | null>(null);
+  const [sttError, setSttError] = useState<string | null>(null);
+  const [nameInput, setNameInput] = useState('');
+  const [useSim, setUseSim] = useState(true);
+  const [customPhone, setCustomPhone] = useState('');
   const [captured, setCaptured] = useState<Record<string, string>>({});
   const [pulseAnim] = useState(() => new Animated.Value(1));
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const currentStep = copy.steps[stepIndex];
+  const currentPhone = useSim ? copy.simNumber : customPhone.trim();
+
+  const tryFinish = (resolvedName: string, resolvedPhone: string) => {
+    const cleanName = resolvedName.trim();
+    if (!cleanName) {
+      setSttError(
+        lang === 'bn'
+          ? 'অনুগ্রহ করে আগে আপনার নাম বলুন বা লিখুন।'
+          : 'Please say or enter your name first.'
+      );
+      setStepIndex(0);
+      return;
+    }
+    const cleanPhone = resolvedPhone.trim();
+    if (!cleanPhone) {
+      setSttError(
+        lang === 'bn'
+          ? 'অনুগ্রহ করে মোবাইল নম্বর দিন।'
+          : 'Please confirm or enter your mobile number.'
+      );
+      return;
+    }
+    onComplete({ name: cleanName, phone: cleanPhone });
+  };
 
   useEffect(() => {
     return () => {
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-      }
+      stopListening();
     };
   }, []);
 
@@ -131,25 +159,47 @@ export function VoiceRegistrationScreen({
 
   const handleMicPress = () => {
     if (isListeningStep) {
-      if (timerRef.current) clearTimeout(timerRef.current);
+      stopListening();
       setIsListeningStep(false);
       return;
     }
 
+    setSttError(null);
+    setLiveTranscript(null);
     setIsListeningStep(true);
-    timerRef.current = setTimeout(() => {
-      setIsListeningStep(false);
-      const value = currentStep.sampleValue;
-      setCaptured((prev) => ({ ...prev, [currentStep.id]: value }));
-      onSpeak(currentStep.capturedSpeech);
 
-      if (stepIndex < copy.steps.length - 1) {
-        setStepIndex((idx) => idx + 1);
-      } else {
-        const finalName = captured.name || copy.steps[0].sampleValue || initialName;
-        onComplete(finalName);
-      }
-    }, 900);
+    startListening(lang, {
+      onInterim: (text) => {
+        setLiveTranscript(text);
+      },
+      onResult: (text) => {
+        setIsListeningStep(false);
+        setLiveTranscript(null);
+        setCaptured((prev) => ({ ...prev, [currentStep.id]: text }));
+        if (currentStep.id === 'name') {
+          setNameInput(text);
+        } else {
+          setUseSim(false);
+          setCustomPhone(text);
+        }
+        onSpeak(currentStep.capturedSpeech);
+
+        if (stepIndex < copy.steps.length - 1) {
+          setStepIndex((idx) => idx + 1);
+        } else {
+          const finalName = captured.name || nameInput;
+          tryFinish(finalName, text);
+        }
+      },
+      onError: (msg) => {
+        setIsListeningStep(false);
+        setLiveTranscript(null);
+        setSttError(msg);
+      },
+      onEnd: () => {
+        setIsListeningStep(false);
+      },
+    });
   };
 
   const capturedValue = captured[currentStep.id];
@@ -233,37 +283,127 @@ export function VoiceRegistrationScreen({
 
         <Text style={styles.promptHint}>{currentStep.hint}</Text>
 
-        {currentStep.id === 'mobile' ? (
+        {currentStep.id === 'name' ? (
           <View style={styles.simBox}>
-            <View style={styles.simCard}>
-              <View style={styles.simIconWrap}>
-                <Smartphone color={COLORS.primaryDark} size={18} strokeWidth={2.2} />
-              </View>
-              <View style={styles.simInfo}>
-                <Text style={styles.simBadgeText}>{copy.simBadge}</Text>
-                <Text style={styles.simNumberText}>{copy.simNumber}</Text>
-                <Text style={styles.simCarrierText}>{copy.simCarrier}</Text>
-              </View>
-              <View style={styles.simCheck}>
-                <Check color={COLORS.white} size={14} strokeWidth={2.8} />
-              </View>
+            <View style={styles.nameInputRow}>
+              <User color={COLORS.textMuted} size={18} strokeWidth={2} />
+              <TextInput
+                style={styles.nameTextInput}
+                value={nameInput}
+                onChangeText={(val) => {
+                  setNameInput(val);
+                  setSttError(null);
+                }}
+                placeholder={lang === 'bn' ? 'আপনার নাম লিখুন' : 'Enter your name'}
+                placeholderTextColor={COLORS.textMuted}
+              />
             </View>
+
+            {nameInput.trim() ? (
+              <TouchableOpacity
+                activeOpacity={0.86}
+                style={styles.useSimBtn}
+                onPress={() => {
+                  const trimmed = nameInput.trim();
+                  setCaptured((prev) => ({ ...prev, name: trimmed }));
+                  setSttError(null);
+                  setStepIndex(1);
+                }}
+              >
+                <Check color={COLORS.white} size={16} strokeWidth={2.6} />
+                <Text style={styles.useSimBtnText}>
+                  {lang === 'bn' ? 'পরবর্তী ধাপ' : 'Next'}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : (
+          <View style={styles.simBox}>
+            <View style={styles.simHeaderRow}>
+              <Text style={styles.simSwitchLabel}>
+                {lang === 'bn' ? 'মোবাইল নম্বর' : 'Mobile number'}
+              </Text>
+              <TouchableOpacity
+                activeOpacity={0.75}
+                onPress={() => {
+                  setSttError(null);
+                  setUseSim((prev) => !prev);
+                }}
+              >
+                <Text style={styles.simSwitchLink}>
+                  {useSim
+                    ? lang === 'bn'
+                      ? 'অন্য নম্বর দিন'
+                      : 'Use another number'
+                    : lang === 'bn'
+                      ? 'বর্তমান সিম ব্যবহার করুন'
+                      : 'Use current SIM'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {useSim ? (
+              <View style={styles.simCard}>
+                <View style={styles.simIconWrap}>
+                  <Smartphone color={COLORS.primaryDark} size={18} strokeWidth={2.2} />
+                </View>
+                <View style={styles.simInfo}>
+                  <Text style={styles.simBadgeText}>{copy.simBadge}</Text>
+                  <Text style={styles.simNumberText}>{copy.simNumber}</Text>
+                  <Text style={styles.simCarrierText}>{copy.simCarrier}</Text>
+                </View>
+                <View style={styles.simCheck}>
+                  <Check color={COLORS.white} size={14} strokeWidth={2.8} />
+                </View>
+              </View>
+            ) : (
+              <View style={styles.nameInputRow}>
+                <Phone color={COLORS.textMuted} size={18} strokeWidth={2} />
+                <TextInput
+                  style={styles.nameTextInput}
+                  value={customPhone}
+                  onChangeText={(val) => {
+                    setCustomPhone(val);
+                    setSttError(null);
+                  }}
+                  keyboardType="phone-pad"
+                  placeholder="017XXXXXXXX"
+                  placeholderTextColor={COLORS.textMuted}
+                />
+              </View>
+            )}
 
             <TouchableOpacity
               activeOpacity={0.86}
               style={styles.useSimBtn}
               onPress={() => {
-                setCaptured((prev) => ({ ...prev, mobile: copy.simNumber }));
+                setCaptured((prev) => ({ ...prev, mobile: currentPhone }));
                 onSpeak(currentStep.capturedSpeech);
-                const finalName =
-                  captured.name || copy.steps[0].sampleValue || initialName;
-                onComplete(finalName);
+                tryFinish(captured.name || nameInput, currentPhone);
               }}
             >
               <Check color={COLORS.white} size={16} strokeWidth={2.6} />
-              <Text style={styles.useSimBtnText}>{copy.useSimBtn}</Text>
+              <Text style={styles.useSimBtnText}>
+                {useSim
+                  ? copy.useSimBtn
+                  : lang === 'bn'
+                    ? 'নিবন্ধন সম্পন্ন করুন'
+                    : 'Complete registration'}
+              </Text>
             </TouchableOpacity>
           </View>
+        )}
+
+        {liveTranscript ? (
+          <View style={styles.capturedPill}>
+            <Text style={styles.capturedText}>{liveTranscript}...</Text>
+          </View>
+        ) : null}
+
+        {sttError ? (
+          <Text style={[styles.promptHint, { color: COLORS.danger }]}>
+            {sttError}
+          </Text>
         ) : null}
 
         {capturedValue ? (
@@ -316,7 +456,10 @@ export function VoiceRegistrationScreen({
             activeOpacity={0.86}
             style={styles.doneBtn}
             onPress={() =>
-              onComplete(captured.name || copy.steps[0].sampleValue || initialName)
+              tryFinish(
+                captured.name || nameInput,
+                captured.mobile || currentPhone
+              )
             }
           >
             <Text style={styles.doneBtnText}>{copy.doneBtn}</Text>
@@ -357,6 +500,39 @@ const styles = StyleSheet.create({
   simBox: {
     gap: 10,
     marginTop: 2,
+  },
+  nameInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: COLORS.bg,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 12,
+    height: 46,
+  },
+  nameTextInput: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '700',
+    color: COLORS.text,
+  },
+  simHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  simSwitchLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+  },
+  simSwitchLink: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
+    textDecorationLine: 'underline',
   },
   simCard: {
     flexDirection: 'row',

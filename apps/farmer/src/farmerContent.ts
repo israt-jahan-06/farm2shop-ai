@@ -48,39 +48,6 @@ export type ListedHarvest = HarvestDraft & {
   listedAt: string;
 };
 
-export const SAMPLE_HARVEST_DRAFTS: HarvestDraft[] = [
-  {
-    id: 'draft-tomato',
-    productId: 'tomato',
-    crop: 'Tomato',
-    cropBn: 'টমেটো',
-    kg: 80,
-    pricePerKg: 40,
-    quote: '“I have 80 kg of tomatoes”',
-    quoteBn: '“৮০ কেজি টমেটো আছে”',
-  },
-  {
-    id: 'draft-potato',
-    productId: 'potato',
-    crop: 'Potato',
-    cropBn: 'আলু',
-    kg: 100,
-    pricePerKg: 32,
-    quote: '“I have 100 kg of potatoes”',
-    quoteBn: '“১০০ কেজি আলু আছে”',
-  },
-  {
-    id: 'draft-onion',
-    productId: 'onion',
-    crop: 'Onion',
-    cropBn: 'পেঁয়াজ',
-    kg: 40,
-    pricePerKg: 55,
-    quote: '“I have 40 kg of onions”',
-    quoteBn: '“৪০ কেজি পেঁয়াজ আছে”',
-  },
-];
-
 export const FEATURED_DRIVER_PHONE = '+8801711001024';
 
 export type FarmerCopy = {
@@ -284,9 +251,9 @@ export const FARMER_COPY: Record<Language, FarmerCopy> = {
           question: 'আপনার নাম কী?',
           hint: 'মাইকে চাপ দিয়ে আপনার নাম বলুন। লিখতে বা পড়তে হবে না।',
           cta: 'চাপ দিয়ে নাম বলুন',
-          sampleValue: 'রহিম ভাই',
+          sampleValue: '',
           speechPrompt: 'আপনার নাম কী? মাইকে চাপ দিয়ে সহজভাবে আপনার নাম বলুন।',
-          capturedSpeech: 'ধন্যবাদ রহিম ভাই। এবার আপনার মোবাইল সিম নিশ্চিত করুন।',
+          capturedSpeech: 'ধন্যবাদ! এবার আপনার মোবাইল সিম নিশ্চিত করুন।',
         },
         {
           id: 'mobile',
@@ -294,15 +261,15 @@ export const FARMER_COPY: Record<Language, FarmerCopy> = {
           question: 'আপনার মোবাইল নম্বর',
           hint: 'বর্তমান সিমটি স্বয়ংক্রিয়ভাবে পাওয়া গেছে, অথবা চাইলে মুখে বলুন।',
           cta: 'অথবা মাইকে অন্য নম্বর বলুন',
-          sampleValue: '০১৭০০-০০০০০০',
+          sampleValue: '',
           speechPrompt: 'আপনার বর্তমান সিম ব্যবহার করুন অথবা অন্য মোবাইল নম্বর বলুন।',
-          capturedSpeech: 'নিবন্ধন সম্পন্ন হয়েছে! অঙ্কুরতে স্বাগতম, রহিম ভাই।',
+          capturedSpeech: 'নিবন্ধন সম্পন্ন হয়েছে! অঙ্কুরে স্বাগতম।',
         },
       ],
     },
     home: {
       welcome: 'স্বাগতম,',
-      defaultFarmerName: 'রহিম ভাই',
+      defaultFarmerName: 'কৃষক',
       editProfileHint: 'প্রোফাইল ও নিবন্ধন',
       newOrderBadge: (count: number) => `${toBnDigits(count)}টি নতুন অর্ডার`,
       needCropTitle: 'টমেটো লাগবে',
@@ -485,9 +452,9 @@ export const FARMER_COPY: Record<Language, FarmerCopy> = {
           question: 'What is your name?',
           hint: 'Tap the mic and say your name. No typing or reading needed.',
           cta: 'Tap to say your name',
-          sampleValue: 'Rahim Bhai',
+          sampleValue: '',
           speechPrompt: 'What is your name? Tap the mic and speak naturally.',
-          capturedSpeech: 'Thank you, Rahim Bhai. Next, confirm your mobile SIM.',
+          capturedSpeech: 'Thank you! Next, confirm your mobile SIM.',
         },
         {
           id: 'mobile',
@@ -495,15 +462,15 @@ export const FARMER_COPY: Record<Language, FarmerCopy> = {
           question: 'Your mobile number',
           hint: 'Your current SIM is selected by default, or speak another number.',
           cta: 'Or tap mic to say another number',
-          sampleValue: '01700-000000',
+          sampleValue: '',
           speechPrompt: 'Confirm your current SIM or say another mobile number.',
-          capturedSpeech: 'Registration complete! Welcome to Ankur, Rahim Bhai.',
+          capturedSpeech: 'Registration complete! Welcome to Ankur.',
         },
       ],
     },
     home: {
       welcome: 'Welcome,',
-      defaultFarmerName: 'Rahim Bhai',
+      defaultFarmerName: 'Farmer',
       editProfileHint: 'Profile & registration',
       newOrderBadge: (count: number) => `${count} New Order${count > 1 ? 's' : ''}`,
       needCropTitle: 'Tomatoes needed',

@@ -1,15 +1,21 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Platform, SafeAreaView, StatusBar, StyleSheet, View } from 'react-native';
-import * as Speech from 'expo-speech';
 import {
   COLORS,
   createHarvestListing,
   fetchFarmerOrders,
-  INITIAL_ORDERS,
+  fetchHarvests,
+  HarvestListing,
   Language,
   Order,
   OrderStatus,
+  saveUserProfile,
   Screen,
+  speakText,
+  startListening,
+  stopListening,
+  stopSpeaking,
+  subscribeToTableChanges,
   TRANSLATIONS,
   updateFarmerOrderStatus,
 } from '@krishi/shared';
@@ -36,9 +42,7 @@ export default function App() {
   const [customFarmerName, setCustomFarmerName] = useState<string | null>(null);
   const [listedHarvests, setListedHarvests] = useState<ListedHarvest[]>([]);
 
-  const [orders, setOrders] = useState<Order[]>(INITIAL_ORDERS);
-  const [featuredOrderStatus, setFeaturedOrderStatus] =
-    useState<OrderStatus>('pending');
+  const [orders, setOrders] = useState<Order[]>([]);
   const [orderPrepared, setOrderPrepared] = useState(false);
   const [handoverDone, setHandoverDone] = useState(false);
 
@@ -46,43 +50,71 @@ export default function App() {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [caption, setCaption] = useState<string>(FARMER_COPY.bn.help.replyText);
 
-  const voiceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   const t = TRANSLATIONS[lang];
   const fCopy = FARMER_COPY[lang];
   const farmerName = customFarmerName ?? fCopy.home.defaultFarmerName;
-  const pendingCount =
-    orders.filter((o) => o.status === 'pending').length +
-    (featuredOrderStatus === 'pending' ? 1 : 0);
+  const pendingCount = orders.filter((o) => o.status === 'pending').length;
 
   useEffect(() => {
     let active = true;
-    fetchFarmerOrders().then((rows) => {
-      if (active) setOrders(rows);
-    });
+    const loadOrders = () => {
+      fetchFarmerOrders()
+        .then((rows) => {
+          if (active) setOrders(rows);
+        })
+        .catch(() => {
+          // Keep existing state on transient network error
+        });
+    };
+
+    const loadHarvests = () => {
+      fetchHarvests()
+        .then((rows: HarvestListing[]) => {
+          if (!active) return;
+          setListedHarvests(
+            rows.map((h) => ({
+              id: h.id,
+              productId: h.productId,
+              crop: h.crop,
+              cropBn: h.cropBn,
+              kg: h.kg,
+              pricePerKg: h.pricePerKg,
+              quote: `${h.kg} kg ${h.crop}`,
+              quoteBn: `${formatFarmerNumber(h.kg, 'bn')} কেজি ${h.cropBn}`,
+              hasPhoto: false,
+              listedAt: h.createdAt ?? new Date().toISOString(),
+            }))
+          );
+        })
+        .catch(() => {
+          // Keep existing state on transient network error
+        });
+    };
+
+    loadOrders();
+    loadHarvests();
+    const unsubOrders = subscribeToTableChanges('orders', loadOrders);
+    const unsubHarvests = subscribeToTableChanges('harvests', loadHarvests);
+
     return () => {
       active = false;
-      if (voiceTimerRef.current) {
-        clearTimeout(voiceTimerRef.current);
-      }
-      Speech.stop();
+      unsubOrders();
+      unsubHarvests();
+      stopListening();
+      stopSpeaking();
     };
   }, []);
 
   const stopSpeech = () => {
-    Speech.stop();
+    stopSpeaking();
     setIsSpeaking(false);
   };
 
   const speak = (text: string, speechLang: Language = lang) => {
     setCaption(text);
-    Speech.stop();
-    setIsSpeaking(true);
-    Speech.speak(text, {
-      language: speechLang === 'bn' ? 'bn-BD' : 'en-US',
-      rate: 0.92,
+    speakText(text, speechLang, {
+      onStart: () => setIsSpeaking(true),
       onDone: () => setIsSpeaking(false),
-      onStopped: () => setIsSpeaking(false),
       onError: () => setIsSpeaking(false),
     });
   };
@@ -113,26 +145,20 @@ export default function App() {
 
   const handleConfirmHarvest = (harvest: ListedHarvest) => {
     setListedHarvests((prev) => [harvest, ...prev]);
-    void createHarvestListing(harvest);
+    void createHarvestListing({
+      id: harvest.id,
+      productId: harvest.productId,
+      crop: harvest.crop,
+      cropBn: harvest.cropBn,
+      kg: harvest.kg,
+      pricePerKg: harvest.pricePerKg,
+      farmerName,
+      farmerNameBn: farmerName,
+    });
     const kgStr = formatFarmerNumber(harvest.kg, lang);
     const cropStr = lang === 'bn' ? harvest.cropBn : harvest.crop;
     speak(fCopy.addHarvest.confirmedSpeech(kgStr, cropStr));
     setView('home');
-  };
-
-  const handleAcceptFeatured = () => {
-    setFeaturedOrderStatus('accepted');
-    speak(fCopy.newOrder.acceptedSpeech);
-    setOrdersTab('prepare');
-  };
-
-  const handleDeclineFeatured = () => {
-    setFeaturedOrderStatus('rejected');
-    speak(fCopy.newOrder.declinedSpeech);
-  };
-
-  const handleUndoFeatured = () => {
-    setFeaturedOrderStatus('pending');
   };
 
   const handleMarkPrepared = () => {
@@ -147,8 +173,9 @@ export default function App() {
   };
 
   const updateOrder = (id: string, status: OrderStatus) => {
+    const targetOrder = orders.find((o) => o.id === id);
     setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, status } : o)));
-    void updateFarmerOrderStatus(id, status);
+    void updateFarmerOrderStatus(id, status, targetOrder);
     if (status === 'accepted') {
       speak(t.voice.orderConfirmed);
     } else if (status === 'rejected') {
@@ -160,22 +187,36 @@ export default function App() {
 
   const handleVoicePress = () => {
     if (listening) {
-      if (voiceTimerRef.current) {
-        clearTimeout(voiceTimerRef.current);
-      }
+      stopListening();
       setListening(false);
-      stopSpeech();
       return;
     }
 
     stopSpeech();
-    setListening(true);
     setView('help');
+    setListening(true);
 
-    voiceTimerRef.current = setTimeout(() => {
-      setListening(false);
-      speak(fCopy.help.replyText);
-    }, 1100);
+    startListening(lang, {
+      onInterim: (transcript) => {
+        setCaption(transcript);
+      },
+      onResult: (transcript) => {
+        setListening(false);
+        setCaption(transcript);
+        const reply =
+          lang === 'bn'
+            ? `আপনি বলেছেন: "${transcript}"। ${fCopy.help.replyText}`
+            : `You said: "${transcript}". ${fCopy.help.replyText}`;
+        speak(reply);
+      },
+      onError: (msg) => {
+        setListening(false);
+        setCaption(msg);
+      },
+      onEnd: () => {
+        setListening(false);
+      },
+    });
   };
 
   const activeNavScreen: Screen =
@@ -192,8 +233,14 @@ export default function App() {
             initialName={farmerName}
             onChangeLang={handleChangeLang}
             onSpeak={handleToggleSpeak}
-            onComplete={(name) => {
+            onComplete={({ name, phone }) => {
               setCustomFarmerName(name);
+              void saveUserProfile({
+                id: `farmer-${phone || Date.now()}`,
+                role: 'farmer',
+                name,
+                phone,
+              });
               setView('home');
             }}
             onSkip={() => setView('home')}
@@ -204,7 +251,7 @@ export default function App() {
           <HomeScreen
             lang={lang}
             farmerName={farmerName}
-            featuredOrderStatus={featuredOrderStatus}
+            orders={orders}
             orderPrepared={orderPrepared}
             handoverDone={handoverDone}
             listedHarvests={listedHarvests}
@@ -233,7 +280,6 @@ export default function App() {
             lang={lang}
             activeTab={ordersTab}
             orders={orders}
-            featuredOrderStatus={featuredOrderStatus}
             orderPrepared={orderPrepared}
             handoverDone={handoverDone}
             isSpeaking={isSpeaking}
@@ -241,9 +287,6 @@ export default function App() {
             onChangeLang={handleChangeLang}
             onBack={() => setView('home')}
             onSpeak={handleToggleSpeak}
-            onAcceptFeatured={handleAcceptFeatured}
-            onDeclineFeatured={handleDeclineFeatured}
-            onUndoFeatured={handleUndoFeatured}
             onMarkPrepared={handleMarkPrepared}
             onCompleteHandover={handleCompleteHandover}
             onUpdateOrder={updateOrder}
@@ -254,6 +297,7 @@ export default function App() {
         {view === 'money' && (
           <MoneyScreen
             lang={lang}
+            orders={orders}
             isSpeaking={isSpeaking}
             onChangeLang={handleChangeLang}
             onBack={() => setView('home')}

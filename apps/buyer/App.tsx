@@ -1,19 +1,24 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Platform, SafeAreaView, StatusBar, StyleSheet, View } from 'react-native';
-import * as Speech from 'expo-speech';
 import {
   BUYER_COLORS,
-  BUYER_STORE,
   BUYER_TRANSLATIONS,
   BuyerOrder,
   BuyerOrderFlow,
   BuyerTab,
   createBuyerOrder,
   fetchBuyerOrders,
+  fetchHarvests,
   FloatingAiButton,
-  INITIAL_BUYER_ORDERS,
+  HarvestListing,
   Language,
   markBuyerOrderDelivered,
+  ProductId,
+  speakText,
+  startListening,
+  stopListening,
+  stopSpeaking,
+  subscribeToTableChanges,
 } from '@krishi/shared';
 import { BuyerBottomNav } from './src/components/BuyerBottomNav';
 import { BuyerAuthScreen } from './src/screens/BuyerAuthScreen';
@@ -24,51 +29,74 @@ import { BuyerStoreScreen } from './src/screens/BuyerStoreScreen';
 
 export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [storeProfile, setStoreProfile] = useState({
+    shopName: 'আমার দোকান',
+    ownerName: '',
+    phone: '',
+  });
   const [lang, setLang] = useState<Language>('bn');
   const [buyerTab, setBuyerTab] = useState<BuyerTab>('home');
   const [buyerOrderFlow, setBuyerOrderFlow] = useState<BuyerOrderFlow>('list');
-  const [buyerOrders, setBuyerOrders] = useState<BuyerOrder[]>(INITIAL_BUYER_ORDERS);
-  const [selectedOrderId, setSelectedOrderId] = useState(INITIAL_BUYER_ORDERS[0].id);
+  const [buyerOrders, setBuyerOrders] = useState<BuyerOrder[]>([]);
+  const [harvests, setHarvests] = useState<HarvestListing[]>([]);
+  const [selectedOrderId, setSelectedOrderId] = useState('');
   const [listening, setListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [caption, setCaption] = useState<string>(BUYER_TRANSLATIONS.bn.ai.greeting);
-
-  const voiceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const b = BUYER_TRANSLATIONS[lang];
   const activeOrderCount = buyerOrders.filter((o) => o.status === 'active').length;
 
   useEffect(() => {
     let active = true;
-    fetchBuyerOrders().then((rows) => {
-      if (active && rows.length > 0) {
-        setBuyerOrders(rows);
-        setSelectedOrderId(rows[0].id);
-      }
-    });
+    const loadOrders = () => {
+      fetchBuyerOrders()
+        .then((rows) => {
+          if (!active) return;
+          setBuyerOrders(rows);
+          if (rows.length > 0) {
+            setSelectedOrderId((prev) => prev || rows[0].id);
+          }
+        })
+        .catch(() => {
+          // Keep current state on transient network error
+        });
+    };
+
+    const loadHarvests = () => {
+      fetchHarvests()
+        .then((rows) => {
+          if (active) setHarvests(rows);
+        })
+        .catch(() => {
+          // Keep current state on transient network error
+        });
+    };
+
+    loadOrders();
+    loadHarvests();
+    const unsubOrders = subscribeToTableChanges('buyer_orders', loadOrders);
+    const unsubHarvests = subscribeToTableChanges('harvests', loadHarvests);
+
     return () => {
       active = false;
-      if (voiceTimerRef.current) {
-        clearTimeout(voiceTimerRef.current);
-      }
-      Speech.stop();
+      unsubOrders();
+      unsubHarvests();
+      stopListening();
+      stopSpeaking();
     };
   }, []);
 
   const stopSpeech = () => {
-    Speech.stop();
+    stopSpeaking();
     setIsSpeaking(false);
   };
 
   const speak = (text: string, speechLang: Language = lang) => {
     setCaption(text);
-    Speech.stop();
-    setIsSpeaking(true);
-    Speech.speak(text, {
-      language: speechLang === 'bn' ? 'bn-BD' : 'en-US',
-      rate: 0.92,
+    speakText(text, speechLang, {
+      onStart: () => setIsSpeaking(true),
       onDone: () => setIsSpeaking(false),
-      onStopped: () => setIsSpeaking(false),
       onError: () => setIsSpeaking(false),
     });
   };
@@ -96,31 +124,37 @@ export default function App() {
     setBuyerOrderFlow(flow);
   };
 
-  const handleConfirmNewOrder = (
-    tomatoKg: number,
-    potatoKg: number,
-    total: number
-  ) => {
+  const handleConfirmNewOrder = (payload: {
+    title: string;
+    titleBn: string;
+    kg: number;
+    total: number;
+    slot: string;
+    slotBn: string;
+    farmerName: string;
+    farmerNameBn: string;
+    productId: ProductId;
+  }) => {
     const newOrder: BuyerOrder = {
       id: `b-${Date.now()}`,
       code: `#${2401 + buyerOrders.length}`,
-      title: 'Tomato & Potato',
-      titleBn: 'টমেটো ও আলু',
-      kg: tomatoKg + potatoKg,
-      total,
-      slot: '2 December • 8-9 AM',
-      slotBn: '2 ডিসেম্বর • সকাল 8-9টা',
+      title: payload.title,
+      titleBn: payload.titleBn,
+      kg: payload.kg,
+      total: payload.total,
+      slot: payload.slot,
+      slotBn: payload.slotBn,
       status: 'active',
       stage: 'preparing',
-      farmerName: 'Rahim Uddin',
-      farmerNameBn: 'রহিম উদ্দিন',
+      farmerName: payload.farmerName,
+      farmerNameBn: payload.farmerNameBn,
       etaMins: 35,
-      productId: 'tomato',
+      productId: payload.productId,
     };
     setBuyerOrders((prev) => [newOrder, ...prev]);
     setSelectedOrderId(newOrder.id);
     setBuyerOrderFlow('list');
-    void createBuyerOrder(newOrder);
+    void createBuyerOrder(newOrder, storeProfile.shopName);
   };
 
   const handleMarkDelivered = (orderId: string) => {
@@ -137,21 +171,33 @@ export default function App() {
 
   const handleVoicePress = () => {
     if (listening) {
-      if (voiceTimerRef.current) {
-        clearTimeout(voiceTimerRef.current);
-      }
+      stopListening();
       setListening(false);
-      stopSpeech();
       return;
     }
 
     stopSpeech();
     setListening(true);
 
-    voiceTimerRef.current = setTimeout(() => {
-      setListening(false);
-      speak(b.voiceDemo);
-    }, 900);
+    startListening(lang, {
+      onInterim: (transcript) => setCaption(transcript),
+      onResult: (transcript) => {
+        setListening(false);
+        setCaption(transcript);
+        const reply =
+          lang === 'bn'
+            ? `আপনি বলেছেন: "${transcript}"। ${b.voiceDemo}`
+            : `You said: "${transcript}". ${b.voiceDemo}`;
+        speak(reply);
+      },
+      onError: (msg) => {
+        setListening(false);
+        setCaption(msg);
+      },
+      onEnd: () => {
+        setListening(false);
+      },
+    });
   };
 
   if (!isAuthenticated) {
@@ -161,11 +207,23 @@ export default function App() {
         <BuyerAuthScreen
           lang={lang}
           onChangeLang={handleChangeLang}
-          onAuthenticated={() => setIsAuthenticated(true)}
+          onAuthenticated={(profile) => {
+            setStoreProfile(profile);
+            setIsAuthenticated(true);
+          }}
         />
       </SafeAreaView>
     );
   }
+
+  const totalSpend = buyerOrders.reduce((sum, o) => sum + o.total, 0);
+  const completedOrdersCount = buyerOrders.filter(
+    (o) => o.status === 'completed'
+  ).length;
+  const onTimeRate =
+    buyerOrders.length > 0
+      ? Math.round((completedOrdersCount / buyerOrders.length) * 100)
+      : 0;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -189,6 +247,7 @@ export default function App() {
           <BuyerOrdersScreen
             lang={lang}
             orders={buyerOrders}
+            harvests={harvests}
             flow={buyerOrderFlow}
             selectedOrderId={selectedOrderId}
             isSpeaking={isSpeaking}
@@ -204,6 +263,7 @@ export default function App() {
         {buyerTab === 'insights' && (
           <BuyerInsightsScreen
             lang={lang}
+            orders={buyerOrders}
             isSpeaking={isSpeaking}
             onChangeLang={handleChangeLang}
             onMicPress={handleVoicePress}
@@ -214,6 +274,7 @@ export default function App() {
         {buyerTab === 'store' && (
           <BuyerStoreScreen
             lang={lang}
+            storeProfile={storeProfile}
             isSpeaking={isSpeaking}
             onChangeLang={handleChangeLang}
             onMicPress={handleVoicePress}
@@ -231,12 +292,7 @@ export default function App() {
           onAction2={() => handleOrdersFlow('track', buyerOrders[0]?.id)}
           onAction3={() => {
             setBuyerTab('insights');
-            speak(
-              b.insights.reportSpeech(
-                BUYER_STORE.weeklySpend,
-                BUYER_STORE.onTimeRate
-              )
-            );
+            speak(b.insights.reportSpeech(totalSpend, onTimeRate));
           }}
           onOpenGreet={(greeting) => speak(greeting)}
         />

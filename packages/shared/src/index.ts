@@ -13,3 +13,4 @@ export * from './components/AiMatchMapCard';
 export * from './hooks/useLiveLocation';
 export * from './services/supabase';
 export * from './services/orderService';
+export * from './services/voiceService';

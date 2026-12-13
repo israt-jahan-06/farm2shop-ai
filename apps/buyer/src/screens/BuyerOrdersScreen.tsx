@@ -24,7 +24,6 @@ import {
   AiMatchMapCard,
   BUYER_COLORS,
   BUYER_DELIVERY_SLOTS,
-  BUYER_FARMER_MATCHES,
   BUYER_TRANSLATIONS,
   buyerCardShadow,
   BuyerDeliveryStatus,
@@ -33,7 +32,9 @@ import {
   FarmerMatch,
   formatCurrency,
   formatNumber,
+  HarvestListing,
   Language,
+  ProductId,
 } from '@krishi/shared';
 import { BuyerHeader } from '../components/BuyerHeader';
 import {
@@ -45,6 +46,7 @@ import {
 type BuyerOrdersScreenProps = {
   lang: Language;
   orders: BuyerOrder[];
+  harvests: HarvestListing[];
   flow: BuyerOrderFlow;
   selectedOrderId: string;
   isSpeaking: boolean;
@@ -52,13 +54,24 @@ type BuyerOrdersScreenProps = {
   onMicPress: () => void;
   onChangeFlow: (flow: BuyerOrderFlow, orderId?: string) => void;
   onSpeak: (text: string) => void;
-  onConfirmNewOrder: (tomatoKg: number, potatoKg: number, total: number) => void;
+  onConfirmNewOrder: (payload: {
+    title: string;
+    titleBn: string;
+    kg: number;
+    total: number;
+    slot: string;
+    slotBn: string;
+    farmerName: string;
+    farmerNameBn: string;
+    productId: ProductId;
+  }) => void;
   onMarkDelivered: (orderId: string) => void;
 };
 
 export function BuyerOrdersScreen({
   lang,
   orders,
+  harvests,
   flow,
   selectedOrderId,
   isSpeaking,
@@ -79,9 +92,7 @@ export function BuyerOrdersScreen({
   const [multiFarmer, setMultiFarmer] = useState(true);
   const [repeatWeekly, setRepeatWeekly] = useState(false);
   const [matchSort, setMatchSort] = useState<'best' | 'price' | 'nearest'>('best');
-  const [selectedSupplier, setSelectedSupplier] = useState<FarmerMatch>(
-    BUYER_FARMER_MATCHES[0]
-  );
+  const [selectedSupplier, setSelectedSupplier] = useState<FarmerMatch | null>(null);
 
   const oT = BUYER_TRANSLATIONS[lang].orders;
   const activeOrder = orders.find((o) => o.id === selectedOrderId) ?? orders[0];
@@ -104,7 +115,21 @@ export function BuyerOrdersScreen({
     );
   });
 
-  const sortedMatches = [...BUYER_FARMER_MATCHES].sort((a, c) => {
+  const liveFarmerMatches: FarmerMatch[] = harvests.map((h, idx) => ({
+    id: h.id,
+    name: h.farmerName || 'Farmer',
+    nameBn: h.farmerNameBn || 'কৃষক',
+    rating: 4.8,
+    deliveries: 10 + idx * 3,
+    distanceKm: Number((6.5 + idx * 2.1).toFixed(1)),
+    crop: h.crop,
+    cropBn: h.cropBn,
+    kg: h.kg,
+    pricePerKg: h.pricePerKg,
+    selected: idx === 0,
+  }));
+
+  const sortedMatches = [...liveFarmerMatches].sort((a, c) => {
     if (matchSort === 'price') return a.pricePerKg - c.pricePerKg;
     if (matchSort === 'nearest') return a.distanceKm - c.distanceKm;
     return c.rating - a.rating;
@@ -496,48 +521,58 @@ export function BuyerOrdersScreen({
 
             <AiMatchMapCard lang={lang} farmers={sortedMatches} />
 
-            {sortedMatches.map((farmer) => (
-              <TouchableOpacity
-                key={farmer.id}
-                activeOpacity={0.84}
-                style={styles.farmerCard}
-                onPress={() => {
-                  setSelectedSupplier(farmer);
-                  onChangeFlow('supplier');
-                }}
-              >
-                <View style={styles.farmerTop}>
-                  <View style={styles.farmerInfo}>
-                    <Text style={styles.farmerName}>
-                      {lang === 'bn' ? farmer.nameBn : farmer.name}
-                    </Text>
-                    <Text style={styles.farmerMeta}>
-                      {lang === 'bn' ? farmer.cropBn : farmer.crop}{' '}
-                      {formatNumber(farmer.kg)} {oT.kgUnit} •{' '}
-                      {formatCurrency(farmer.pricePerKg)}
-                    </Text>
+            {sortedMatches.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <Text style={styles.emptyText}>
+                  {lang === 'bn'
+                    ? 'এখনো কোনো কৃষকের ফসল তালিকাভুক্ত হয়নি — সরাসরি চাহিদা পাঠান।'
+                    : 'No farmer harvests listed yet — you can still submit your order request.'}
+                </Text>
+              </View>
+            ) : (
+              sortedMatches.map((farmer) => (
+                <TouchableOpacity
+                  key={farmer.id}
+                  activeOpacity={0.84}
+                  style={styles.farmerCard}
+                  onPress={() => {
+                    setSelectedSupplier(farmer);
+                    onChangeFlow('supplier');
+                  }}
+                >
+                  <View style={styles.farmerTop}>
+                    <View style={styles.farmerInfo}>
+                      <Text style={styles.farmerName}>
+                        {lang === 'bn' ? farmer.nameBn : farmer.name}
+                      </Text>
+                      <Text style={styles.farmerMeta}>
+                        {lang === 'bn' ? farmer.cropBn : farmer.crop}{' '}
+                        {formatNumber(farmer.kg)} {oT.kgUnit} •{' '}
+                        {formatCurrency(farmer.pricePerKg)}
+                      </Text>
+                    </View>
+
+                    <View style={styles.changeChip}>
+                      <Text style={styles.changeChipText}>{oT.changeBtn}</Text>
+                    </View>
                   </View>
 
-                  <View style={styles.changeChip}>
-                    <Text style={styles.changeChipText}>{oT.changeBtn}</Text>
+                  <View style={styles.farmerStats}>
+                    <View style={styles.ratingRow}>
+                      <Star
+                        color={BUYER_COLORS.navy}
+                        fill={BUYER_COLORS.navy}
+                        size={12}
+                      />
+                      <Text style={styles.ratingText}>
+                        {farmer.rating} • {oT.kmAway(farmer.distanceKm)} •{' '}
+                        {oT.gradeA}
+                      </Text>
+                    </View>
                   </View>
-                </View>
-
-                <View style={styles.farmerStats}>
-                  <View style={styles.ratingRow}>
-                    <Star
-                      color={BUYER_COLORS.navy}
-                      fill={BUYER_COLORS.navy}
-                      size={12}
-                    />
-                    <Text style={styles.ratingText}>
-                      {farmer.rating} • {oT.kmAway(farmer.distanceKm)} •{' '}
-                      {oT.gradeA}
-                    </Text>
-                  </View>
-                </View>
-              </TouchableOpacity>
-            ))}
+                </TouchableOpacity>
+              ))
+            )}
 
             <View style={styles.summaryBox}>
               <View style={styles.summaryLine}>
@@ -560,11 +595,32 @@ export function BuyerOrdersScreen({
               activeOpacity={0.88}
               style={styles.primaryBtn}
               onPress={() => {
-                onConfirmNewOrder(
-                  tomatoKg,
-                  potatoKg + (extraOnion ? 50 : 0),
-                  matchGrandTotal
-                );
+                const leadFarmer = sortedMatches[0];
+                const titleParts: string[] = [];
+                const titlePartsBn: string[] = [];
+                if (tomatoKg > 0) {
+                  titleParts.push('Tomato');
+                  titlePartsBn.push('টমেটো');
+                }
+                if (potatoKg > 0) {
+                  titleParts.push('Potato');
+                  titlePartsBn.push('আলু');
+                }
+                if (extraOnion) {
+                  titleParts.push('Onion');
+                  titlePartsBn.push('পেঁয়াজ');
+                }
+                onConfirmNewOrder({
+                  title: titleParts.join(' & ') || 'Fresh Produce',
+                  titleBn: titlePartsBn.join(' ও ') || 'তাজা সবজি',
+                  kg: totalRequestedKg,
+                  total: matchGrandTotal,
+                  slot: currentSlot.en,
+                  slotBn: currentSlot.bn,
+                  farmerName: leadFarmer?.name || 'Matched Farmer',
+                  farmerNameBn: leadFarmer?.nameBn || 'নির্বাচিত কৃষক',
+                  productId: tomatoKg >= potatoKg ? 'tomato' : 'potato',
+                });
                 onSpeak(oT.confirmedToast);
               }}
             >
@@ -597,7 +653,7 @@ export function BuyerOrdersScreen({
         )}
 
         {/* Supplier Profile */}
-        {flow === 'supplier' && (
+        {flow === 'supplier' && selectedSupplier && (
           <BuyerSupplierView
             lang={lang}
             farmer={selectedSupplier}

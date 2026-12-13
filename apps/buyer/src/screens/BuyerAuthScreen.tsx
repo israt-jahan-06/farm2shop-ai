@@ -25,13 +25,18 @@ import {
   BUYER_TRANSLATIONS,
   buyerCardShadow,
   Language,
+  saveUserProfile,
   useLiveLocation,
 } from '@krishi/shared';
 
 type BuyerAuthScreenProps = {
   lang: Language;
   onChangeLang: (lang: Language) => void;
-  onAuthenticated: () => void;
+  onAuthenticated: (profile: {
+    shopName: string;
+    ownerName: string;
+    phone: string;
+  }) => void;
 };
 
 const SIM_DEFAULT = {
@@ -67,6 +72,7 @@ const AUTH_COPY = {
     fillDemo: 'ডেমো কোড দিন',
     verifyBtn: 'যাচাই করে প্রবেশ করুন',
     editBtn: 'নম্বর পরিবর্তন করুন',
+    errorFields: 'দোকানের নাম ও আপনার নাম দিন',
     errorPhone: 'সঠিক মোবাইল নম্বর দিন (কমপক্ষে ১১ ডিজিট)',
     errorOtp: '৪ সংখ্যার কোড দিন',
   },
@@ -94,6 +100,7 @@ const AUTH_COPY = {
     fillDemo: 'Use demo code',
     verifyBtn: 'Verify & Enter Store',
     editBtn: 'Edit details',
+    errorFields: 'Please enter your shop name and owner name',
     errorPhone: 'Please enter a valid 11-digit mobile number',
     errorOtp: 'Please enter a 4-digit code',
   },
@@ -109,20 +116,20 @@ export function BuyerAuthScreen({
   const location = useLiveLocation('buyer', lang);
 
   const [step, setStep] = useState<'details' | 'otp'>('details');
-  const [shopName, setShopName] = useState(
-    lang === 'bn' ? 'সবুজ বাজার স্টোর' : 'Sabuj Bazar Store'
-  );
-  const [ownerName, setOwnerName] = useState(
-    lang === 'bn' ? 'আরিফ হোসেন' : 'Arif Hossain'
-  );
+  const [shopName, setShopName] = useState('');
+  const [ownerName, setOwnerName] = useState('');
   const [useSim, setUseSim] = useState(true);
   const [customPhone, setCustomPhone] = useState('');
-  const [otp, setOtp] = useState('1234');
+  const [otp, setOtp] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   const activePhone = useSim ? SIM_DEFAULT.number : customPhone;
 
   const handleSendOtp = () => {
+    if (!shopName.trim() || !ownerName.trim()) {
+      setError(copy.errorFields);
+      return;
+    }
     const digits = activePhone.replace(/\D/g, '');
     if (digits.length < 10) {
       setError(copy.errorPhone);
@@ -139,7 +146,21 @@ export function BuyerAuthScreen({
       return;
     }
     setError(null);
-    onAuthenticated();
+    const cleanShop = shopName.trim();
+    const cleanOwner = ownerName.trim();
+    void saveUserProfile({
+      id: `buyer-${activePhone}`,
+      role: 'buyer',
+      name: cleanOwner,
+      shopName: cleanShop,
+      phone: activePhone,
+      location: location.areaLabel,
+    });
+    onAuthenticated({
+      shopName: cleanShop,
+      ownerName: cleanOwner,
+      phone: activePhone,
+    });
   };
 
   return (
@@ -303,14 +324,7 @@ export function BuyerAuthScreen({
           <View style={styles.formCard}>
             <View style={styles.otpInfoBanner}>
               <ShieldCheck color={BUYER_COLORS.navy} size={20} strokeWidth={2.2} />
-              <Text style={styles.otpInfoText}>{copy.otpHint}</Text>
-              <TouchableOpacity
-                activeOpacity={0.8}
-                style={styles.fillDemoBtn}
-                onPress={() => setOtp('1234')}
-              >
-                <Text style={styles.fillDemoText}>{copy.fillDemo}</Text>
-              </TouchableOpacity>
+              <Text style={styles.otpInfoText}>{copy.otpLabel}</Text>
             </View>
 
             <View style={styles.fieldGroup}>
@@ -350,13 +364,6 @@ export function BuyerAuthScreen({
           </View>
         )}
 
-        <TouchableOpacity
-          activeOpacity={0.75}
-          style={styles.skipWrap}
-          onPress={onAuthenticated}
-        >
-          <Text style={styles.skipText}>{copy.demoBypass}</Text>
-        </TouchableOpacity>
       </ScrollView>
     </KeyboardAvoidingView>
   );

@@ -25,13 +25,18 @@ import {
   Language,
   RIDER_COLORS,
   RIDER_TRANSLATIONS,
+  saveUserProfile,
   useLiveLocation,
 } from '@krishi/shared';
 
 type RiderAuthScreenProps = {
   lang: Language;
   onChangeLang: (lang: Language) => void;
-  onAuthenticated: () => void;
+  onAuthenticated: (profile: {
+    riderName: string;
+    phone: string;
+    vehicle: string;
+  }) => void;
 };
 
 const RIDER_SIM_DEFAULT = {
@@ -67,6 +72,7 @@ const RIDER_AUTH_COPY = {
     fillDemo: 'ডেমো কোড দিন',
     verifyBtn: 'যাচাই করে ট্রিপ দেখুন',
     editBtn: 'তথ্য পরিবর্তন করুন',
+    errorFields: 'চালকের নাম এবং গাড়ি ও নম্বর প্লেট দিন',
     errorPhone: 'সঠিক মোবাইল নম্বর দিন (কমপক্ষে ১১ ডিজিট)',
     errorOtp: '৪ সংখ্যার কোড দিন',
   },
@@ -94,6 +100,7 @@ const RIDER_AUTH_COPY = {
     fillDemo: 'Use demo code',
     verifyBtn: 'Verify & View Trips',
     editBtn: 'Edit details',
+    errorFields: 'Please enter your name and vehicle details',
     errorPhone: 'Please enter a valid 11-digit mobile number',
     errorOtp: 'Please enter a 4-digit code',
   },
@@ -109,20 +116,20 @@ export function RiderAuthScreen({
   const location = useLiveLocation('rider', lang);
 
   const [step, setStep] = useState<'details' | 'otp'>('details');
-  const [riderName, setRiderName] = useState(
-    lang === 'bn' ? 'রাশেদ মিয়া' : 'Rashed Mia'
-  );
+  const [riderName, setRiderName] = useState('');
   const [useSim, setUseSim] = useState(true);
   const [customPhone, setCustomPhone] = useState('');
-  const [vehicle, setVehicle] = useState(
-    lang === 'bn' ? 'পিকআপ ভ্যান • বগুড়া ট-১২৩৪' : 'Pickup Van • Bogura T-1234'
-  );
-  const [otp, setOtp] = useState('1234');
+  const [vehicle, setVehicle] = useState('');
+  const [otp, setOtp] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   const activePhone = useSim ? RIDER_SIM_DEFAULT.number : customPhone;
 
   const handleSendOtp = () => {
+    if (!riderName.trim() || !vehicle.trim()) {
+      setError(copy.errorFields);
+      return;
+    }
     const digits = activePhone.replace(/\D/g, '');
     if (digits.length < 10) {
       setError(copy.errorPhone);
@@ -139,7 +146,21 @@ export function RiderAuthScreen({
       return;
     }
     setError(null);
-    onAuthenticated();
+    const cleanName = riderName.trim();
+    const cleanVehicle = vehicle.trim();
+    void saveUserProfile({
+      id: `rider-${activePhone}`,
+      role: 'rider',
+      name: cleanName,
+      vehicle: cleanVehicle,
+      phone: activePhone,
+      location: location.areaLabel,
+    });
+    onAuthenticated({
+      riderName: cleanName,
+      phone: activePhone,
+      vehicle: cleanVehicle,
+    });
   };
 
   return (
@@ -307,14 +328,7 @@ export function RiderAuthScreen({
           <View style={styles.formCard}>
             <View style={styles.otpInfoBanner}>
               <ShieldCheck color={RIDER_COLORS.teal} size={20} strokeWidth={2.2} />
-              <Text style={styles.otpInfoText}>{copy.otpHint}</Text>
-              <TouchableOpacity
-                activeOpacity={0.8}
-                style={styles.fillDemoBtn}
-                onPress={() => setOtp('1234')}
-              >
-                <Text style={styles.fillDemoText}>{copy.fillDemo}</Text>
-              </TouchableOpacity>
+              <Text style={styles.otpInfoText}>{copy.otpLabel}</Text>
             </View>
 
             <View style={styles.fieldGroup}>
@@ -354,13 +368,6 @@ export function RiderAuthScreen({
           </View>
         )}
 
-        <TouchableOpacity
-          activeOpacity={0.75}
-          style={styles.skipWrap}
-          onPress={onAuthenticated}
-        >
-          <Text style={styles.skipText}>{copy.demoBypass}</Text>
-        </TouchableOpacity>
       </ScrollView>
     </KeyboardAvoidingView>
   );
