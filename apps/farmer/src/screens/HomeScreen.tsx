@@ -183,24 +183,24 @@ export function HomeScreen({
               </View>
             </TouchableOpacity>
           </View>
-
-          {latestHarvest ? (
-            <TouchableOpacity
-              activeOpacity={0.82}
-              style={styles.harvestChip}
-              onPress={onOpenAddHarvest}
-            >
-              <CheckCircle2 color={COLORS.primary} size={17} strokeWidth={2.3} />
-              <Text style={styles.harvestChipText}>
-                {hCopy.harvestAddedChip(
-                  formatFarmerNumber(latestHarvest.kg, lang),
-                  lang === 'bn' ? latestHarvest.cropBn : latestHarvest.crop
-                )}
-              </Text>
-            </TouchableOpacity>
-          ) : null}
         </>
       )}
+
+      {latestHarvest ? (
+        <TouchableOpacity
+          activeOpacity={0.82}
+          style={styles.harvestChip}
+          onPress={onOpenAddHarvest}
+        >
+          <CheckCircle2 color={COLORS.primary} size={17} strokeWidth={2.3} />
+          <Text style={styles.harvestChipText}>
+            {hCopy.harvestAddedChip(
+              formatFarmerNumber(latestHarvest.kg, lang),
+              lang === 'bn' ? latestHarvest.cropBn : latestHarvest.crop
+            )}
+          </Text>
+        </TouchableOpacity>
+      ) : null}
 
       {/* Next Task Section (shared in both states) */}
       <View style={styles.sectionBlock}>

@@ -9,7 +9,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { Check, Headphones, Mic, Volume2 } from 'lucide-react-native';
+import { Check, CheckCircle2, Headphones, Mic, Volume2 } from 'lucide-react-native';
 import {
   cardShadow,
   COLORS,
@@ -17,6 +17,7 @@ import {
   SUPPORT_PHONE,
   TRANSLATIONS,
 } from '@krishi/shared';
+import { ExecutedActionRecord } from '../agent/types';
 import { ScreenHeader } from '../components/ScreenHeader';
 import { FARMER_COPY } from '../farmerContent';
 
@@ -25,6 +26,10 @@ type HelpScreenProps = {
   listening: boolean;
   isSpeaking: boolean;
   caption: string;
+  lastTranscript?: string;
+  lastActions?: ExecutedActionRecord[];
+  disputeSubmitted: boolean;
+  onSubmitDispute: () => void;
   onChangeLang: (lang: Language) => void;
   onBack: () => void;
   onSpeak: (text: string) => void;
@@ -36,6 +41,10 @@ export function HelpScreen({
   listening,
   isSpeaking,
   caption,
+  lastTranscript,
+  lastActions = [],
+  disputeSubmitted,
+  onSubmitDispute,
   onChangeLang,
   onBack,
   onSpeak,
@@ -44,7 +53,6 @@ export function HelpScreen({
   const vs = FARMER_COPY[lang].help;
   const faqTopics = TRANSLATIONS[lang].help.topics;
 
-  const [disputeSubmitted, setDisputeSubmitted] = useState(false);
   const [selectedTopicNum, setSelectedTopicNum] = useState<number | null>(null);
   const [pulseAnim] = useState(() => new Animated.Value(1));
 
@@ -79,12 +87,14 @@ export function HelpScreen({
       ? faqTopics.find((t) => t.num === selectedTopicNum)
       : undefined;
 
-  const displayedQuote = activeTopic ? activeTopic.label : vs.youSaidQuote;
+  const displayedQuote = activeTopic
+    ? activeTopic.label
+    : lastTranscript
+      ? `“${lastTranscript}”`
+      : vs.youSaidQuote;
   const displayedReply = activeTopic
     ? activeTopic.answer
-    : disputeSubmitted
-      ? vs.disputeDone
-      : caption || vs.replyText;
+    : caption || (disputeSubmitted ? vs.disputeDone : vs.replyText);
 
   return (
     <View style={styles.screen}>
@@ -160,6 +170,21 @@ export function HelpScreen({
             </TouchableOpacity>
           </View>
           <Text style={styles.replyText}>{displayedReply}</Text>
+
+          {!activeTopic && lastActions.length > 0 ? (
+            <View style={styles.agentActionsList}>
+              {lastActions.map((item) => (
+                <View key={item.id} style={styles.agentActionRow}>
+                  <CheckCircle2
+                    color={COLORS.primaryDark}
+                    size={15}
+                    strokeWidth={2.4}
+                  />
+                  <Text style={styles.agentActionText}>{item.label}</Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
         </View>
 
         {/* Dispute & Human Support Actions */}
@@ -171,7 +196,7 @@ export function HelpScreen({
           ]}
           onPress={() => {
             setSelectedTopicNum(null);
-            setDisputeSubmitted(true);
+            onSubmitDispute();
             onSpeak(vs.disputeDone);
           }}
         >
@@ -202,7 +227,6 @@ export function HelpScreen({
                   activeOpacity={0.82}
                   style={[styles.faqChip, selected && styles.faqChipSelected]}
                   onPress={() => {
-                    setDisputeSubmitted(false);
                     setSelectedTopicNum(topic.num);
                     onSpeak(topic.answer);
                   }}
@@ -327,6 +351,24 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.text,
     lineHeight: 22,
+  },
+  agentActionsList: {
+    marginTop: 4,
+    backgroundColor: COLORS.surface,
+    borderRadius: 12,
+    padding: 10,
+    gap: 6,
+  },
+  agentActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  agentActionText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
   },
   primaryBtn: {
     backgroundColor: COLORS.primaryDark,

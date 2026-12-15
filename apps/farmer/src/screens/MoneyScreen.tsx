@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   Image,
   ScrollView,
@@ -25,27 +25,35 @@ import {
   formatFarmerNumber,
 } from '../farmerContent';
 
+import { MoneyTab } from '../agent/types';
+
 type MoneyScreenProps = {
   lang: Language;
+  activeTab: MoneyTab;
+  showDamagePhoto: boolean;
   isSpeaking: boolean;
+  onChangeTab: (tab: MoneyTab) => void;
+  onToggleDamagePhoto: () => void;
   onChangeLang: (lang: Language) => void;
   onBack: () => void;
   onSpeak: (text: string) => void;
   onDisputePress: () => void;
 };
 
-type MoneyTab = 'order' | 'week';
-
 export function MoneyScreen({
   lang,
+  activeTab,
+  showDamagePhoto,
   isSpeaking,
+  onChangeTab,
+  onToggleDamagePhoto,
   onChangeLang,
   onBack,
   onSpeak,
   onDisputePress,
 }: MoneyScreenProps) {
-  const [moneyTab, setMoneyTab] = useState<MoneyTab>('order');
-  const [showPhoto, setShowPhoto] = useState(false);
+  const moneyTab = activeTab;
+  const showPhoto = showDamagePhoto;
 
   const f = FARMER_COPY[lang].money;
   const m = TRANSLATIONS[lang].money;
@@ -86,7 +94,7 @@ export function MoneyScreen({
                 key={tab.id}
                 activeOpacity={0.82}
                 style={[styles.toggleTab, active && styles.toggleTabActive]}
-                onPress={() => setMoneyTab(tab.id)}
+                onPress={() => onChangeTab(tab.id)}
               >
                 <Text
                   style={[
@@ -158,7 +166,7 @@ export function MoneyScreen({
                 activeOpacity={0.78}
                 style={styles.audioRow}
                 onPress={() => {
-                  setShowPhoto((v) => !v);
+                  onToggleDamagePhoto();
                   onSpeak(f.speech);
                 }}
               >
