@@ -10,21 +10,27 @@ import {
 } from 'react-native';
 import {
   COLORS,
+  completeFarmerHandover,
   createHarvestListing,
   fetchFarmerOrders,
   fetchHarvests,
+  fetchReviews,
   HarvestListing,
   Language,
   Order,
+  OrderReview,
   OrderStatus,
+  ScheduleSelection,
   Screen,
   speakText,
   startListening,
   stopListening,
   stopSpeaking,
+  submitReview,
   subscribeToTableChanges,
   TRANSLATIONS,
   updateFarmerOrderStatus,
+  updateOrderSchedule,
   useRoleAuth,
 } from '@krishi/shared';
 import { BottomNav } from './src/components/BottomNav';
@@ -51,6 +57,7 @@ export default function App() {
   const [listedHarvests, setListedHarvests] = useState<ListedHarvest[]>([]);
 
   const [orders, setOrders] = useState<Order[]>([]);
+  const [reviews, setReviews] = useState<OrderReview[]>([]);
   const [orderPrepared, setOrderPrepared] = useState(false);
   const [handoverDone, setHandoverDone] = useState(false);
 
@@ -106,19 +113,32 @@ export default function App() {
         });
     };
 
+    const loadReviews = () => {
+      fetchReviews('farmer', 'farmer')
+        .then((rows) => {
+          if (active) setReviews(rows);
+        })
+        .catch(() => {
+          // Keep existing state on transient network error
+        });
+    };
+
     loadOrders();
     loadHarvests();
+    loadReviews();
     const unsubOrders = subscribeToTableChanges('orders', loadOrders, 'farmer');
     const unsubHarvests = subscribeToTableChanges(
       'harvests',
       loadHarvests,
       'farmer'
     );
+    const unsubReviews = subscribeToTableChanges('reviews', loadReviews, 'farmer');
 
     return () => {
       active = false;
       unsubOrders();
       unsubHarvests();
+      unsubReviews();
       stopListening();
       stopSpeaking();
     };
@@ -180,15 +200,48 @@ export default function App() {
     setView('home');
   };
 
-  const handleMarkPrepared = () => {
+  const handleMarkPrepared = (order?: Order, schedule?: ScheduleSelection) => {
     setOrderPrepared(true);
+    if (order && schedule) {
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === order.id ? { ...o, time: schedule.en, timeBn: schedule.bn } : o
+        )
+      );
+      void updateOrderSchedule('farmer', order.id, schedule.en, schedule.bn);
+    }
     speak(fCopy.prepare.readySpeech);
     setOrdersTab('handover');
   };
 
-  const handleCompleteHandover = () => {
+  const handleCompleteHandover = (order: Order) => {
     setHandoverDone(true);
     speak(fCopy.handover.doneSpeech);
+    void completeFarmerHandover(order).then(({ lotCode, qrPayload, handedOverAt }) => {
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === order.id
+            ? { ...o, lotCode, qrPayload, farmerHandedOverAt: handedOverAt }
+            : o
+        )
+      );
+    });
+  };
+
+  const handleSubmitRiderReview = async (
+    order: Order,
+    rating: number,
+    comment: string
+  ) => {
+    await submitReview('farmer', {
+      orderId: order.id,
+      reviewerRole: 'farmer',
+      reviewerName: farmerName,
+      targetRole: 'rider',
+      targetName: 'Rider',
+      rating,
+      comment,
+    });
   };
 
   const updateOrder = (id: string, status: OrderStatus) => {
@@ -326,6 +379,7 @@ export default function App() {
             onSpeak={handleToggleSpeak}
             onMarkPrepared={handleMarkPrepared}
             onCompleteHandover={handleCompleteHandover}
+            onSubmitRiderReview={handleSubmitRiderReview}
             onUpdateOrder={updateOrder}
             onGoToMoney={() => setView('money')}
           />
@@ -335,6 +389,7 @@ export default function App() {
           <MoneyScreen
             lang={lang}
             orders={orders}
+            reviews={reviews}
             isSpeaking={isSpeaking}
             onChangeLang={handleChangeLang}
             onBack={() => setView('home')}

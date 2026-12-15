@@ -188,11 +188,44 @@ alter table public.harvests add column if not exists product_id text not null de
 alter table public.harvests add column if not exists farmer_name text not null default '';
 alter table public.harvests add column if not exists farmer_name_bn text not null default '';
 
+-- 3. QR Verification Columns across orders, rider_trips, and buyer_orders
+alter table public.orders add column if not exists lot_code text;
+alter table public.orders add column if not exists qr_payload text;
+alter table public.orders add column if not exists farmer_handed_over_at timestamptz;
+
+alter table public.rider_trips add column if not exists lot_code text;
+alter table public.rider_trips add column if not exists qr_payload text;
+alter table public.rider_trips add column if not exists rider_qr_verified boolean not null default false;
+alter table public.rider_trips add column if not exists rider_qr_verified_at timestamptz;
+
+alter table public.buyer_orders add column if not exists lot_code text;
+alter table public.buyer_orders add column if not exists qr_payload text;
+alter table public.buyer_orders add column if not exists rider_qr_verified boolean not null default false;
+alter table public.buyer_orders add column if not exists buyer_qr_verified boolean not null default false;
+alter table public.buyer_orders add column if not exists buyer_qr_verified_at timestamptz;
+
+-- 4. Ratings & Reviews Table (Farmer <-> Rider <-> Buyer/Seller)
+create table if not exists public.reviews (
+  id text primary key,
+  order_id text not null,
+  reviewer_role text not null check (reviewer_role in ('farmer', 'buyer', 'rider')),
+  reviewer_name text not null,
+  target_role text not null check (target_role in ('farmer', 'buyer', 'rider')),
+  target_name text not null,
+  rating integer not null check (rating >= 1 and rating <= 5),
+  comment text not null default '',
+  created_at timestamptz not null default timezone('utc', now())
+);
+
+create index if not exists reviews_target_idx on public.reviews (target_role, target_name);
+create index if not exists reviews_order_idx on public.reviews (order_id);
+
 -- Authenticated RLS policies for core order flow
 alter table public.orders enable row level security;
 alter table public.buyer_orders enable row level security;
 alter table public.rider_trips enable row level security;
 alter table public.harvests enable row level security;
+alter table public.reviews enable row level security;
 
 drop policy if exists "Allow anon all orders" on public.orders;
 drop policy if exists "Allow authenticated all orders" on public.orders;
@@ -213,6 +246,10 @@ drop policy if exists "Allow anon all harvests" on public.harvests;
 drop policy if exists "Allow authenticated all harvests" on public.harvests;
 create policy "Allow authenticated all harvests"
   on public.harvests for all to authenticated using (true) with check (true);
+
+drop policy if exists "Allow authenticated all reviews" on public.reviews;
+create policy "Allow authenticated all reviews"
+  on public.reviews for all to authenticated using (true) with check (true);
 
 -- Enable Supabase Realtime for live cross-app order updates
 do $$
@@ -240,5 +277,11 @@ begin
     where pubname = 'supabase_realtime' and tablename = 'harvests'
   ) then
     alter publication supabase_realtime add table public.harvests;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = 'reviews'
+  ) then
+    alter publication supabase_realtime add table public.reviews;
   end if;
 end $$;

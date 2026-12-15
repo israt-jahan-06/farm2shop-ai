@@ -3,11 +3,13 @@ import {
   BuyerOrder,
   HarvestListing,
   Order,
+  OrderReview,
   OrderStatus,
   RiderTrip,
   RiderTripStage,
   UserRole,
 } from '../types';
+import { generateLotQrData, getCanonicalOrderKey } from './qrService';
 
 type DbOrderRow = {
   id: string;
@@ -21,6 +23,9 @@ type DbOrderRow = {
   shop: string;
   shop_bn: string;
   status: OrderStatus;
+  lot_code?: string | null;
+  qr_payload?: string | null;
+  farmer_handed_over_at?: string | null;
 };
 
 type DbBuyerOrderRow = {
@@ -38,6 +43,11 @@ type DbBuyerOrderRow = {
   farmer_name_bn: string;
   eta_mins: number;
   product_id: BuyerOrder['productId'];
+  lot_code?: string | null;
+  qr_payload?: string | null;
+  rider_qr_verified?: boolean | null;
+  buyer_qr_verified?: boolean | null;
+  buyer_qr_verified_at?: string | null;
 };
 
 type DbRiderTripRow = {
@@ -62,6 +72,22 @@ type DbRiderTripRow = {
   pickup_time_bn: string;
   stage: RiderTripStage;
   product_id: RiderTrip['productId'];
+  lot_code?: string | null;
+  qr_payload?: string | null;
+  rider_qr_verified?: boolean | null;
+  rider_qr_verified_at?: string | null;
+};
+
+type DbReviewRow = {
+  id: string;
+  order_id: string;
+  reviewer_role: UserRole;
+  reviewer_name: string;
+  target_role: UserRole;
+  target_name: string;
+  rating: number;
+  comment: string;
+  created_at?: string;
 };
 
 type DbHarvestRow = {
@@ -99,6 +125,9 @@ function mapOrderRow(row: DbOrderRow): Order {
     shop: row.shop,
     shopBn: row.shop_bn,
     status: row.status,
+    lotCode: row.lot_code,
+    qrPayload: row.qr_payload,
+    farmerHandedOverAt: row.farmer_handed_over_at,
   };
 }
 
@@ -118,6 +147,11 @@ function mapBuyerOrderRow(row: DbBuyerOrderRow): BuyerOrder {
     farmerNameBn: row.farmer_name_bn,
     etaMins: row.eta_mins,
     productId: row.product_id,
+    lotCode: row.lot_code,
+    qrPayload: row.qr_payload,
+    riderQrVerified: Boolean(row.rider_qr_verified),
+    buyerQrVerified: Boolean(row.buyer_qr_verified),
+    buyerQrVerifiedAt: row.buyer_qr_verified_at,
   };
 }
 
@@ -144,6 +178,24 @@ function mapRiderTripRow(row: DbRiderTripRow): RiderTrip {
     pickupTimeBn: row.pickup_time_bn,
     stage: row.stage,
     productId: row.product_id,
+    lotCode: row.lot_code,
+    qrPayload: row.qr_payload,
+    riderQrVerified: Boolean(row.rider_qr_verified),
+    riderQrVerifiedAt: row.rider_qr_verified_at,
+  };
+}
+
+function mapReviewRow(row: DbReviewRow): OrderReview {
+  return {
+    id: row.id,
+    orderId: row.order_id,
+    reviewerRole: row.reviewer_role,
+    reviewerName: row.reviewer_name,
+    targetRole: row.target_role,
+    targetName: row.target_name,
+    rating: row.rating,
+    comment: row.comment,
+    createdAt: row.created_at,
   };
 }
 
@@ -181,9 +233,22 @@ export async function updateFarmerOrderStatus(
   if (error) throw error;
 
   if (status === 'accepted' && order) {
-    const buyerOrderId = id.replace(/^f-/, '');
+    const buyerOrderId = getCanonicalOrderKey(id);
     const crates = Math.max(1, Math.ceil(order.kg / 25));
     const fee = Math.max(150, Math.round(order.kg * 3.5));
+    const qrData = generateLotQrData({
+      orderId: id,
+      crop: order.crop,
+      kg: order.kg,
+    });
+    const lotCode = order.lotCode || qrData.lotCode;
+    const qrPayload = order.qrPayload || qrData.qrPayload;
+
+    await client
+      .from('orders')
+      .update({ lot_code: lotCode, qr_payload: qrPayload })
+      .eq('id', id);
+
     await client.from('rider_trips').upsert({
       id: `rt-${id}`,
       code: `#${buyerOrderId.slice(-4)}`,
@@ -206,15 +271,61 @@ export async function updateFarmerOrderStatus(
       pickup_time_bn: order.timeBn,
       stage: 'assigned',
       product_id: order.productId,
+      lot_code: lotCode,
+      qr_payload: qrPayload,
     });
 
     if (buyerOrderId !== id) {
       await client
         .from('buyer_orders')
-        .update({ stage: 'on_the_way' })
+        .update({
+          stage: 'on_the_way',
+          lot_code: lotCode,
+          qr_payload: qrPayload,
+        })
         .eq('id', buyerOrderId);
     }
   }
+}
+
+export async function completeFarmerHandover(order: Order): Promise<{
+  lotCode: string;
+  qrPayload: string;
+  handedOverAt: string;
+}> {
+  const client = requireSupabase('farmer');
+  const qrData = generateLotQrData({
+    orderId: order.id,
+    crop: order.crop,
+    kg: order.kg,
+  });
+  const lotCode = order.lotCode || qrData.lotCode;
+  const qrPayload = order.qrPayload || qrData.qrPayload;
+  const handedOverAt = new Date().toISOString();
+  const buyerOrderId = getCanonicalOrderKey(order.id);
+
+  await client
+    .from('orders')
+    .update({
+      lot_code: lotCode,
+      qr_payload: qrPayload,
+      farmer_handed_over_at: handedOverAt,
+    })
+    .eq('id', order.id);
+
+  await client
+    .from('rider_trips')
+    .update({ lot_code: lotCode, qr_payload: qrPayload })
+    .eq('id', `rt-${order.id}`);
+
+  if (buyerOrderId !== order.id) {
+    await client
+      .from('buyer_orders')
+      .update({ lot_code: lotCode, qr_payload: qrPayload })
+      .eq('id', buyerOrderId);
+  }
+
+  return { lotCode, qrPayload, handedOverAt };
 }
 
 export async function fetchHarvests(
@@ -261,6 +372,14 @@ export async function createBuyerOrder(
   shopName?: string
 ): Promise<void> {
   const client = requireSupabase('buyer');
+  const qrData = generateLotQrData({
+    orderId: order.id,
+    crop: order.title,
+    kg: order.kg,
+  });
+  const lotCode = order.lotCode || qrData.lotCode;
+  const qrPayload = order.qrPayload || qrData.qrPayload;
+
   const { error } = await client.from('buyer_orders').insert({
     id: order.id,
     code: order.code,
@@ -276,6 +395,8 @@ export async function createBuyerOrder(
     farmer_name_bn: order.farmerNameBn,
     eta_mins: order.etaMins,
     product_id: order.productId,
+    lot_code: lotCode,
+    qr_payload: qrPayload,
   });
   if (error) throw error;
 
@@ -292,7 +413,74 @@ export async function createBuyerOrder(
     shop: resolvedShop,
     shop_bn: resolvedShop,
     status: 'pending',
+    lot_code: lotCode,
+    qr_payload: qrPayload,
   });
+}
+
+export async function verifyBuyerOrderQr(orderId: string): Promise<string> {
+  const client = requireSupabase('buyer');
+  const verifiedAt = new Date().toISOString();
+  const { error } = await client
+    .from('buyer_orders')
+    .update({ buyer_qr_verified: true, buyer_qr_verified_at: verifiedAt })
+    .eq('id', orderId);
+  if (error) throw error;
+  return verifiedAt;
+}
+
+export async function assignFarmerOfferToOrder(params: {
+  orderId: string;
+  farmerName: string;
+  farmerNameBn: string;
+  total: number;
+}): Promise<void> {
+  const client = requireSupabase('buyer');
+  const { error } = await client
+    .from('buyer_orders')
+    .update({
+      farmer_name: params.farmerName,
+      farmer_name_bn: params.farmerNameBn,
+      total: params.total,
+      stage: 'preparing',
+    })
+    .eq('id', params.orderId);
+  if (error) throw error;
+
+  await client
+    .from('orders')
+    .update({
+      payout: Math.round(params.total * 0.88),
+      status: 'pending',
+    })
+    .eq('id', `f-${params.orderId}`);
+}
+
+export async function updateOrderSchedule(
+  role: UserRole,
+  orderId: string,
+  slotEn: string,
+  slotBn: string
+): Promise<void> {
+  const client = requireSupabase(role);
+  const canonicalId = getCanonicalOrderKey(orderId);
+  const farmerOrderId = `f-${canonicalId}`;
+  const riderTripId = `rt-${farmerOrderId}`;
+
+  await client
+    .from('orders')
+    .update({ time: slotEn, time_bn: slotBn })
+    .eq('id', farmerOrderId);
+
+  await client
+    .from('rider_trips')
+    .update({ pickup_time: slotEn, pickup_time_bn: slotBn })
+    .eq('id', riderTripId);
+
+  await client
+    .from('buyer_orders')
+    .update({ slot: slotEn, slot_bn: slotBn })
+    .eq('id', canonicalId);
 }
 
 export async function markBuyerOrderDelivered(orderId: string): Promise<void> {
@@ -336,8 +524,68 @@ export async function advanceRiderTripStage(
   }
 }
 
+export async function verifyRiderTripQr(tripId: string): Promise<string> {
+  const client = requireSupabase('rider');
+  const verifiedAt = new Date().toISOString();
+  const { error } = await client
+    .from('rider_trips')
+    .update({ rider_qr_verified: true, rider_qr_verified_at: verifiedAt })
+    .eq('id', tripId);
+  if (error) throw error;
+
+  const buyerOrderId = getCanonicalOrderKey(tripId);
+  if (buyerOrderId !== tripId) {
+    await client
+      .from('buyer_orders')
+      .update({ rider_qr_verified: true })
+      .eq('id', buyerOrderId);
+  }
+  return verifiedAt;
+}
+
+export async function fetchReviews(
+  role: UserRole = 'buyer',
+  targetRole?: UserRole
+): Promise<OrderReview[]> {
+  const client = requireSupabase(role);
+  let query = client
+    .from('reviews')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (targetRole) {
+    query = query.eq('target_role', targetRole);
+  }
+  const { data, error } = await query;
+  if (error) throw error;
+  return ((data ?? []) as DbReviewRow[]).map(mapReviewRow);
+}
+
+export async function submitReview(
+  role: UserRole,
+  input: Omit<OrderReview, 'id' | 'createdAt'>
+): Promise<OrderReview> {
+  const client = requireSupabase(role);
+  const id = `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const { data, error } = await client
+    .from('reviews')
+    .insert({
+      id,
+      order_id: getCanonicalOrderKey(input.orderId),
+      reviewer_role: input.reviewerRole,
+      reviewer_name: input.reviewerName,
+      target_role: input.targetRole,
+      target_name: input.targetName,
+      rating: Math.min(5, Math.max(1, Math.round(input.rating))),
+      comment: input.comment.trim(),
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  return mapReviewRow(data as DbReviewRow);
+}
+
 export function subscribeToTableChanges(
-  table: 'orders' | 'buyer_orders' | 'rider_trips' | 'harvests',
+  table: 'orders' | 'buyer_orders' | 'rider_trips' | 'harvests' | 'reviews',
   onChange: () => void,
   role: UserRole = 'farmer'
 ): () => void {

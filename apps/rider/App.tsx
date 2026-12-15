@@ -10,8 +10,10 @@ import {
 } from 'react-native';
 import {
   advanceRiderTripStage,
+  fetchReviews,
   fetchRiderTrips,
   Language,
+  OrderReview,
   RIDER_COLORS,
   RIDER_TRANSLATIONS,
   RiderTab,
@@ -19,8 +21,11 @@ import {
   RiderTripStage,
   speakText,
   stopSpeaking,
+  submitReview,
   subscribeToTableChanges,
+  updateOrderSchedule,
   useRoleAuth,
+  verifyRiderTripQr,
 } from '@krishi/shared';
 import { RiderBottomNav } from './src/components/RiderBottomNav';
 import { RiderAuthScreen } from './src/screens/RiderAuthScreen';
@@ -40,10 +45,13 @@ export default function App() {
   const auth = useRoleAuth('rider', lang);
   const [tab, setTab] = useState<RiderTab>('trips');
   const [trips, setTrips] = useState<RiderTrip[]>([]);
+  const [reviews, setReviews] = useState<OrderReview[]>([]);
   const [selectedTripId, setSelectedTripId] = useState('');
   const [isSpeaking, setIsSpeaking] = useState(false);
 
   const t = RIDER_TRANSLATIONS[lang];
+  const riderName =
+    auth.profile?.fullName || auth.user?.email?.split('@')[0] || 'Rider';
   const activeTrip = trips.find((item) => item.id === selectedTripId) ?? trips[0];
   const pendingCount = trips.filter((item) => item.stage !== 'delivered').length;
 
@@ -67,16 +75,29 @@ export default function App() {
         });
     };
 
+    const loadReviews = () => {
+      fetchReviews('rider', 'rider')
+        .then((rows) => {
+          if (active) setReviews(rows);
+        })
+        .catch(() => {
+          // Keep current state on transient network error
+        });
+    };
+
     loadTrips();
+    loadReviews();
     const unsubscribe = subscribeToTableChanges(
       'rider_trips',
       loadTrips,
       'rider'
     );
+    const unsubReviews = subscribeToTableChanges('reviews', loadReviews, 'rider');
 
     return () => {
       active = false;
       unsubscribe();
+      unsubReviews();
       stopSpeaking();
     };
   }, [auth.status]);
@@ -106,6 +127,48 @@ export default function App() {
     if (nextLang === lang) return;
     stopSpeech();
     setLang(nextLang);
+  };
+
+  const handleVerifyTripQr = async (tripId: string) => {
+    const verifiedAt = await verifyRiderTripQr(tripId);
+    setTrips((prev) =>
+      prev.map((item) =>
+        item.id === tripId
+          ? { ...item, riderQrVerified: true, riderQrVerifiedAt: verifiedAt }
+          : item
+      )
+    );
+  };
+
+  const handleSubmitTripReview = async (
+    trip: RiderTrip,
+    rating: number,
+    comment: string
+  ) => {
+    await submitReview('rider', {
+      orderId: trip.id,
+      reviewerRole: 'rider',
+      reviewerName: riderName,
+      targetRole: 'buyer',
+      targetName: trip.buyerName,
+      rating,
+      comment,
+    });
+  };
+
+  const handleUpdateTripSchedule = (
+    tripId: string,
+    slotEn: string,
+    slotBn: string
+  ) => {
+    setTrips((prev) =>
+      prev.map((item) =>
+        item.id === tripId
+          ? { ...item, pickupTime: slotEn, pickupTimeBn: slotBn }
+          : item
+      )
+    );
+    void updateOrderSchedule('rider', tripId, slotEn, slotBn);
   };
 
   const handleAdvanceStage = (tripId: string) => {
@@ -193,6 +256,9 @@ export default function App() {
             onChangeLang={handleChangeLang}
             onBack={() => setTab('trips')}
             onSpeak={handleToggleSpeak}
+            onVerifyQr={handleVerifyTripQr}
+            onUpdateSchedule={handleUpdateTripSchedule}
+            onSubmitReview={handleSubmitTripReview}
             onAdvanceStage={handleAdvanceStage}
           />
         )}
@@ -201,6 +267,7 @@ export default function App() {
           <RiderEarningsScreen
             lang={lang}
             trips={trips}
+            reviews={reviews}
             isSpeaking={isSpeaking}
             onChangeLang={handleChangeLang}
             onBack={() => setTab('trips')}

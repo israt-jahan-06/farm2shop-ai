@@ -15,6 +15,7 @@ import {
   heroShadow,
   Language,
   Order,
+  OrderReview,
   PRODUCT_IMAGES,
   TRANSLATIONS,
 } from '@krishi/shared';
@@ -28,6 +29,7 @@ import {
 type MoneyScreenProps = {
   lang: Language;
   orders: Order[];
+  reviews: OrderReview[];
   isSpeaking: boolean;
   onChangeLang: (lang: Language) => void;
   onBack: () => void;
@@ -40,6 +42,7 @@ type MoneyTab = 'order' | 'week';
 export function MoneyScreen({
   lang,
   orders,
+  reviews,
   isSpeaking,
   onChangeLang,
   onBack,
@@ -57,6 +60,10 @@ export function MoneyScreen({
   const latestOrder = acceptedOrders[0] ?? null;
   const latestDisplay = latestOrder ? getOrderDisplay(latestOrder, lang) : null;
   const keptPct = acceptedOrders.length > 0 ? 100 : 0;
+  const avgRatingText =
+    reviews.length > 0
+      ? `${(reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length).toFixed(1)} (${formatFarmerNumber(reviews.length, lang)})`
+      : '—';
 
   const headerSubtitle =
     moneyTab === 'order'
@@ -143,9 +150,7 @@ export function MoneyScreen({
                 <Text style={styles.rowLabel}>{f.ratingRow}</Text>
                 <View style={styles.ratingRow}>
                   <Star color={COLORS.primary} fill={COLORS.primary} size={15} />
-                  <Text style={styles.rowVal}>
-                    {acceptedOrders.length > 0 ? f.ratingVal : '—'}
-                  </Text>
+                  <Text style={styles.rowVal}>{avgRatingText}</Text>
                 </View>
               </View>
             </View>

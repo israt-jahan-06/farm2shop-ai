@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import {
   Calendar,
-  ChevronRight,
+  Check,
   Minus,
   Package,
   Plus,
@@ -18,23 +18,31 @@ import {
   SlidersHorizontal,
   Sparkles,
   Star,
+  Trash2,
   Truck,
 } from 'lucide-react-native';
 import {
   AiMatchMapCard,
   BUYER_COLORS,
-  BUYER_DELIVERY_SLOTS,
+  BUYER_PRODUCE_CATALOG,
   BUYER_TRANSLATIONS,
   buyerCardShadow,
   BuyerDeliveryStatus,
   BuyerOrder,
   BuyerOrderFlow,
+  DateTimeSchedulePicker,
   FarmerMatch,
   formatCurrency,
   formatNumber,
+  getDefaultScheduleSelection,
   HarvestListing,
   Language,
+  OrderReview,
+  ProduceCatalogItem,
+  ProduceCategory,
   ProductId,
+  ScheduleSelection,
+  UserRole,
 } from '@krishi/shared';
 import { BuyerHeader } from '../components/BuyerHeader';
 import {
@@ -43,10 +51,32 @@ import {
   BuyerTrackView,
 } from './BuyerFulfillmentViews';
 
+type RequestLineItem = {
+  key: string;
+  name: string;
+  nameBn: string;
+  kg: number;
+  productId: ProductId;
+};
+
+function toAsciiDigits(text: string): string {
+  const bnDigits = '০১২৩৪৫৬৭৮৯';
+  return text.replace(/[০-৯]/g, (ch) => String(bnDigits.indexOf(ch)));
+}
+
+function formatOrderTitle(names: string[], separator: string): string {
+  if (names.length === 0) return '';
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} ${separator} ${names[1]}`;
+  if (names.length === 3) return `${names[0]}, ${names[1]} ${separator} ${names[2]}`;
+  return `${names[0]}, ${names[1]} +${names.length - 2}`;
+}
+
 type BuyerOrdersScreenProps = {
   lang: Language;
   orders: BuyerOrder[];
   harvests: HarvestListing[];
+  reviews: OrderReview[];
   flow: BuyerOrderFlow;
   selectedOrderId: string;
   isSpeaking: boolean;
@@ -65,6 +95,15 @@ type BuyerOrdersScreenProps = {
     farmerNameBn: string;
     productId: ProductId;
   }) => void;
+  onVerifyOrderQr: (orderId: string) => Promise<void>;
+  onAssignFarmerOffer: (orderId: string, harvest: HarvestListing) => Promise<void>;
+  onSubmitReview: (payload: {
+    orderId: string;
+    targetRole: UserRole;
+    targetName: string;
+    rating: number;
+    comment: string;
+  }) => Promise<void>;
   onMarkDelivered: (orderId: string) => void;
 };
 
@@ -72,6 +111,7 @@ export function BuyerOrdersScreen({
   lang,
   orders,
   harvests,
+  reviews,
   flow,
   selectedOrderId,
   isSpeaking,
@@ -80,14 +120,23 @@ export function BuyerOrdersScreen({
   onChangeFlow,
   onSpeak,
   onConfirmNewOrder,
+  onVerifyOrderQr,
+  onAssignFarmerOffer,
+  onSubmitReview,
   onMarkDelivered,
 }: BuyerOrdersScreenProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<BuyerDeliveryStatus>('active');
-  const [tomatoKg, setTomatoKg] = useState(80);
-  const [potatoKg, setPotatoKg] = useState(120);
-  const [extraOnion, setExtraOnion] = useState(false);
-  const [slotIndex, setSlotIndex] = useState(0);
+  const [requestItems, setRequestItems] = useState<RequestLineItem[]>([]);
+  const [pickerOpen, setPickerOpen] = useState(true);
+  const [catalogQuery, setCatalogQuery] = useState('');
+  const [catalogCategory, setCatalogCategory] = useState<'all' | ProduceCategory>('all');
+  const [customName, setCustomName] = useState('');
+  const [customKgText, setCustomKgText] = useState('');
+  const [requestError, setRequestError] = useState<string | null>(null);
+  const [schedule, setSchedule] = useState<ScheduleSelection>(() =>
+    getDefaultScheduleSelection(1)
+  );
   const [grade, setGrade] = useState<'A' | 'B'>('A');
   const [multiFarmer, setMultiFarmer] = useState(true);
   const [repeatWeekly, setRepeatWeekly] = useState(false);
@@ -98,11 +147,84 @@ export function BuyerOrdersScreen({
   const activeOrder = orders.find((o) => o.id === selectedOrderId) ?? orders[0];
   const activeCount = orders.filter((o) => o.status === 'active').length;
 
-  const totalRequestedKg = tomatoKg + potatoKg + (extraOnion ? 50 : 0);
-  const maxBudget = tomatoKg * 45 + potatoKg * 32.5 + (extraOnion ? 50 * 55 : 0);
-  const cropSubtotal = tomatoKg * 40 + potatoKg * 30 + (extraOnion ? 50 * 52 : 0);
-  const deliveryAndService = 500;
-  const matchGrandTotal = cropSubtotal + deliveryAndService;
+  const totalRequestedKg = requestItems.reduce((sum, item) => sum + item.kg, 0);
+
+  const handleToggleCatalogItem = (item: ProduceCatalogItem) => {
+    setRequestError(null);
+    setRequestItems((prev) => {
+      const exists = prev.some((entry) => entry.key === item.key);
+      if (exists) {
+        return prev.filter((entry) => entry.key !== item.key);
+      }
+      return [
+        ...prev,
+        {
+          key: item.key,
+          name: item.name,
+          nameBn: item.nameBn,
+          kg: item.defaultKg,
+          productId: item.productId,
+        },
+      ];
+    });
+  };
+
+  const handleAdjustKg = (key: string, delta: number) => {
+    setRequestError(null);
+    setRequestItems((prev) =>
+      prev.map((item) =>
+        item.key === key ? { ...item, kg: Math.max(1, item.kg + delta) } : item
+      )
+    );
+  };
+
+  const handleSetKgText = (key: string, raw: string) => {
+    const cleaned = toAsciiDigits(raw).replace(/[^0-9]/g, '');
+    if (!cleaned) return;
+    const parsed = parseInt(cleaned, 10);
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
+    const clamped = Math.min(10000, Math.max(1, parsed));
+    setRequestError(null);
+    setRequestItems((prev) =>
+      prev.map((item) => (item.key === key ? { ...item, kg: clamped } : item))
+    );
+  };
+
+  const handleRemoveItem = (key: string) => {
+    setRequestItems((prev) => prev.filter((item) => item.key !== key));
+  };
+
+  const handleAddCustomProduct = () => {
+    const trimmed = customName.trim();
+    if (!trimmed) return;
+    const kgParsed = parseInt(toAsciiDigits(customKgText).replace(/[^0-9]/g, ''), 10);
+    const kg = Number.isFinite(kgParsed) && kgParsed > 0 ? Math.min(10000, kgParsed) : 10;
+
+    setRequestError(null);
+    setRequestItems((prev) => [
+      ...prev,
+      {
+        key: `custom-${Date.now()}`,
+        name: trimmed,
+        nameBn: trimmed,
+        kg,
+        productId: 'tomato',
+      },
+    ]);
+    setCustomName('');
+    setCustomKgText('');
+  };
+
+  const filteredCatalog = BUYER_PRODUCE_CATALOG.filter((item) => {
+    const matchesCat =
+      catalogCategory === 'all' || item.category === catalogCategory;
+    const q = catalogQuery.trim().toLowerCase();
+    if (!q) return matchesCat;
+    return (
+      matchesCat &&
+      (item.name.toLowerCase().includes(q) || item.nameBn.toLowerCase().includes(q))
+    );
+  });
 
   const filteredOrders = orders.filter((o) => {
     const matchesStatus = o.status === statusFilter;
@@ -115,25 +237,80 @@ export function BuyerOrdersScreen({
     );
   });
 
-  const liveFarmerMatches: FarmerMatch[] = harvests.map((h, idx) => ({
-    id: h.id,
-    name: h.farmerName || 'Farmer',
-    nameBn: h.farmerNameBn || 'কৃষক',
-    rating: 4.8,
-    deliveries: 10 + idx * 3,
-    distanceKm: Number((6.5 + idx * 2.1).toFixed(1)),
-    crop: h.crop,
-    cropBn: h.cropBn,
-    kg: h.kg,
-    pricePerKg: h.pricePerKg,
-    selected: idx === 0,
-  }));
+  const liveFarmerMatches: FarmerMatch[] = harvests.map((h, idx) => {
+    const fName = h.farmerName || 'Farmer';
+    const farmerReviews = reviews.filter(
+      (r) =>
+        r.targetRole === 'farmer' &&
+        r.targetName.toLowerCase() === fName.toLowerCase()
+    );
+    const avgRating =
+      farmerReviews.length > 0
+        ? Number(
+            (
+              farmerReviews.reduce((sum, r) => sum + r.rating, 0) /
+              farmerReviews.length
+            ).toFixed(1)
+          )
+        : 4.8;
+    return {
+      id: h.id,
+      name: fName,
+      nameBn: h.farmerNameBn || 'কৃষক',
+      rating: avgRating,
+      deliveries: 10 + idx * 3,
+      distanceKm: Number((6.5 + idx * 2.1).toFixed(1)),
+      crop: h.crop,
+      cropBn: h.cropBn,
+      kg: h.kg,
+      pricePerKg: h.pricePerKg,
+      selected: idx === 0,
+    };
+  });
 
-  const sortedMatches = [...liveFarmerMatches].sort((a, c) => {
+  const itemMatchesFarmer = (item: RequestLineItem, h: FarmerMatch): boolean => {
+    const cropEn = h.crop.toLowerCase();
+    const cropBn = h.cropBn.toLowerCase();
+    const nEn = item.name.toLowerCase();
+    const nBn = item.nameBn.toLowerCase();
+    return (
+      cropEn.includes(nEn) ||
+      nEn.includes(cropEn) ||
+      cropBn.includes(nBn) ||
+      nBn.includes(cropBn)
+    );
+  };
+
+  const candidateOffers =
+    requestItems.length > 0
+      ? liveFarmerMatches.filter((f) =>
+          requestItems.some((item) => itemMatchesFarmer(item, f))
+        )
+      : liveFarmerMatches;
+
+  const sortedMatches = [...candidateOffers].sort((a, c) => {
     if (matchSort === 'price') return a.pricePerKg - c.pricePerKg;
     if (matchSort === 'nearest') return a.distanceKm - c.distanceKm;
     return c.rating - a.rating;
   });
+
+  const pricedLines = requestItems.map((item) => {
+    const matchedOffer =
+      sortedMatches.find((farmer) => itemMatchesFarmer(item, farmer)) ?? null;
+    const offeredRate = matchedOffer ? matchedOffer.pricePerKg : null;
+    const lineTotal = offeredRate !== null ? item.kg * offeredRate : null;
+    return {
+      item,
+      matchedOffer,
+      offeredRate,
+      lineTotal,
+    };
+  });
+
+  const hasMatchedOffers = pricedLines.some((l) => l.offeredRate !== null);
+  const cropSubtotal = pricedLines.reduce((sum, l) => sum + (l.lineTotal ?? 0), 0);
+  const deliveryAndService = hasMatchedOffers ? 500 : 0;
+  const matchGrandTotal = cropSubtotal + deliveryAndService;
 
   const pageTitle =
     flow === 'request'
@@ -172,8 +349,6 @@ export function BuyerOrdersScreen({
       onChangeFlow('list');
     }
   };
-
-  const currentSlot = BUYER_DELIVERY_SLOTS[slotIndex];
 
   return (
     <View style={styles.screen}>
@@ -314,8 +489,14 @@ export function BuyerOrdersScreen({
                         {lang === 'bn' ? order.slotBn : order.slot}
                       </Text>
                     </View>
-                    <Text style={styles.orderPrice}>
-                      {formatCurrency(order.total)}
+                    <Text
+                      style={
+                        order.total > 0 ? styles.orderPrice : styles.pendingPriceText
+                      }
+                    >
+                      {order.total > 0
+                        ? formatCurrency(order.total)
+                        : oT.pendingPriceTag}
                     </Text>
                   </TouchableOpacity>
                 );
@@ -336,83 +517,206 @@ export function BuyerOrdersScreen({
         {flow === 'request' && (
           <>
             <View style={styles.card}>
-              <View style={styles.stepperRow}>
-                <View style={styles.cropTextCol}>
-                  <Text style={styles.cropName}>
-                    {lang === 'bn' ? 'টমেটো' : 'Tomato'}
-                  </Text>
-                  <Text style={styles.cropSub}>{oT.tomatoSub}</Text>
+              {requestItems.length === 0 ? (
+                <View style={styles.emptyRequestBox}>
+                  <Text style={styles.emptyRequestTitle}>{oT.emptyRequestTitle}</Text>
+                  <Text style={styles.emptyRequestSub}>{oT.emptyRequestSub}</Text>
                 </View>
-                <View style={styles.stepperControls}>
-                  <TouchableOpacity
-                    style={styles.stepBtn}
-                    onPress={() => setTomatoKg((v) => Math.max(10, v - 10))}
-                  >
-                    <Minus color={BUYER_COLORS.navy} size={16} strokeWidth={2.5} />
-                  </TouchableOpacity>
-                  <Text style={styles.stepVal}>{formatNumber(tomatoKg)}</Text>
-                  <TouchableOpacity
-                    style={styles.stepBtn}
-                    onPress={() => setTomatoKg((v) => v + 10)}
-                  >
-                    <Plus color={BUYER_COLORS.navy} size={16} strokeWidth={2.5} />
-                  </TouchableOpacity>
-                </View>
-              </View>
-
-              <View style={styles.divider} />
-
-              <View style={styles.stepperRow}>
-                <View style={styles.cropTextCol}>
-                  <Text style={styles.cropName}>
-                    {lang === 'bn' ? 'আলু' : 'Potato'}
-                  </Text>
-                  <Text style={styles.cropSub}>{oT.potatoSub}</Text>
-                </View>
-                <View style={styles.stepperControls}>
-                  <TouchableOpacity
-                    style={styles.stepBtn}
-                    onPress={() => setPotatoKg((v) => Math.max(10, v - 10))}
-                  >
-                    <Minus color={BUYER_COLORS.navy} size={16} strokeWidth={2.5} />
-                  </TouchableOpacity>
-                  <Text style={styles.stepVal}>{formatNumber(potatoKg)}</Text>
-                  <TouchableOpacity
-                    style={styles.stepBtn}
-                    onPress={() => setPotatoKg((v) => v + 10)}
-                  >
-                    <Plus color={BUYER_COLORS.navy} size={16} strokeWidth={2.5} />
-                  </TouchableOpacity>
-                </View>
-              </View>
+              ) : (
+                requestItems.map((item, idx) => (
+                  <React.Fragment key={item.key}>
+                    {idx > 0 && <View style={styles.divider} />}
+                    <View style={styles.stepperRow}>
+                      <View style={styles.cropTextCol}>
+                        <Text style={styles.cropName}>
+                          {lang === 'bn' ? item.nameBn : item.name}
+                        </Text>
+                        <Text style={styles.cropSub}>
+                          {formatNumber(item.kg)} {oT.kgUnit}
+                        </Text>
+                      </View>
+                      <View style={styles.stepperControls}>
+                        <TouchableOpacity
+                          style={styles.stepBtn}
+                          onPress={() => handleAdjustKg(item.key, -5)}
+                        >
+                          <Minus color={BUYER_COLORS.navy} size={15} strokeWidth={2.5} />
+                        </TouchableOpacity>
+                        <TextInput
+                          style={styles.stepInput}
+                          value={String(item.kg)}
+                          onChangeText={(txt) => handleSetKgText(item.key, txt)}
+                          keyboardType="number-pad"
+                          selectTextOnFocus
+                        />
+                        <TouchableOpacity
+                          style={styles.stepBtn}
+                          onPress={() => handleAdjustKg(item.key, 5)}
+                        >
+                          <Plus color={BUYER_COLORS.navy} size={15} strokeWidth={2.5} />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.removeBtn}
+                          onPress={() => handleRemoveItem(item.key)}
+                        >
+                          <Trash2 color="#DC2626" size={15} strokeWidth={2.2} />
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  </React.Fragment>
+                ))
+              )}
 
               <TouchableOpacity
                 activeOpacity={0.78}
                 style={styles.addCropLink}
-                onPress={() => setExtraOnion((v) => !v)}
+                onPress={() => setPickerOpen((v) => !v)}
               >
                 <Text style={styles.addCropText}>
-                  {extraOnion ? oT.extraAdded : oT.addAnotherCrop}
+                  {pickerOpen && requestItems.length > 0
+                    ? oT.hideCatalog
+                    : oT.addAnotherCrop}
                 </Text>
               </TouchableOpacity>
             </View>
 
-            <TouchableOpacity
-              activeOpacity={0.82}
-              style={styles.slotCard}
-              onPress={() =>
-                setSlotIndex((prev) => (prev + 1) % BUYER_DELIVERY_SLOTS.length)
-              }
-            >
-              <Calendar color={BUYER_COLORS.navy} size={19} strokeWidth={2.2} />
-              <View style={styles.slotBody}>
-                <Text style={styles.slotTitle}>
-                  {lang === 'bn' ? currentSlot.bn : currentSlot.en}
-                </Text>
-                <Text style={styles.slotSub}>{oT.deliveryPlace}</Text>
+            {(pickerOpen || requestItems.length === 0) && (
+              <View style={styles.card}>
+                <View style={styles.catalogHeaderRow}>
+                  <Text style={styles.catalogTitle}>{oT.catalogTitle}</Text>
+                  {requestItems.length > 0 && (
+                    <View style={styles.selectedCountBadge}>
+                      <Text style={styles.selectedCountText}>
+                        {formatNumber(requestItems.length)}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+
+                <View style={styles.catalogSearchBox}>
+                  <Search color={BUYER_COLORS.textMuted} size={15} strokeWidth={2.2} />
+                  <TextInput
+                    value={catalogQuery}
+                    onChangeText={setCatalogQuery}
+                    placeholder={oT.catalogSearchPlaceholder}
+                    placeholderTextColor={BUYER_COLORS.textMuted}
+                    style={styles.catalogSearchInput}
+                  />
+                </View>
+
+                <View style={styles.categoryRow}>
+                  {(
+                    [
+                      { id: 'all', label: oT.catAll },
+                      { id: 'vegetables', label: oT.catVegetables },
+                      { id: 'spices', label: oT.catSpices },
+                      { id: 'leafy', label: oT.catLeafy },
+                    ] as const
+                  ).map((cat) => {
+                    const active = catalogCategory === cat.id;
+                    return (
+                      <TouchableOpacity
+                        key={cat.id}
+                        style={[
+                          styles.categoryPill,
+                          active && styles.categoryPillActive,
+                        ]}
+                        onPress={() => setCatalogCategory(cat.id)}
+                      >
+                        <Text
+                          style={[
+                            styles.categoryPillText,
+                            active && styles.categoryPillTextActive,
+                          ]}
+                        >
+                          {cat.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {filteredCatalog.length === 0 ? (
+                  <Text style={styles.noCatalogText}>{oT.noCatalogMatch}</Text>
+                ) : (
+                  <View style={styles.catalogGrid}>
+                    {filteredCatalog.map((item) => {
+                      const isSelected = requestItems.some(
+                        (entry) => entry.key === item.key
+                      );
+                      return (
+                        <TouchableOpacity
+                          key={item.key}
+                          activeOpacity={0.82}
+                          style={[
+                            styles.catalogChip,
+                            isSelected && styles.catalogChipSelected,
+                          ]}
+                          onPress={() => handleToggleCatalogItem(item)}
+                        >
+                          {isSelected ? (
+                            <Check color={BUYER_COLORS.white} size={13} strokeWidth={2.6} />
+                          ) : (
+                            <Plus color={BUYER_COLORS.navy} size={13} strokeWidth={2.5} />
+                          )}
+                          <Text
+                            style={[
+                              styles.catalogChipText,
+                              isSelected && styles.catalogChipTextSelected,
+                            ]}
+                          >
+                            {lang === 'bn' ? item.nameBn : item.name}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                )}
+
+                <View style={styles.divider} />
+
+                <Text style={styles.customTitle}>{oT.customProductTitle}</Text>
+                <View style={styles.customRow}>
+                  <TextInput
+                    value={customName}
+                    onChangeText={setCustomName}
+                    placeholder={oT.customNamePlaceholder}
+                    placeholderTextColor={BUYER_COLORS.textMuted}
+                    style={[styles.customInput, styles.customNameInput]}
+                  />
+                  <TextInput
+                    value={customKgText}
+                    onChangeText={setCustomKgText}
+                    placeholder={oT.customKgPlaceholder}
+                    placeholderTextColor={BUYER_COLORS.textMuted}
+                    keyboardType="number-pad"
+                    style={[styles.customInput, styles.customNumInput]}
+                  />
+                  <TouchableOpacity
+                    activeOpacity={0.85}
+                    style={[
+                      styles.customAddBtn,
+                      !customName.trim() && styles.customAddBtnDisabled,
+                    ]}
+                    disabled={!customName.trim()}
+                    onPress={handleAddCustomProduct}
+                  >
+                    <Text style={styles.customAddBtnText}>{oT.addCustomBtn}</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
-              <ChevronRight color={BUYER_COLORS.textMuted} size={18} />
-            </TouchableOpacity>
+            )}
+
+            <DateTimeSchedulePicker
+              lang={lang}
+              value={schedule}
+              onChange={setSchedule}
+              title={lang === 'bn' ? 'ডেলিভারির তারিখ ও সময়' : 'Delivery Date & Time'}
+              subtitle={oT.deliveryPlace}
+              accentColor={BUYER_COLORS.navy}
+              softColor={BUYER_COLORS.surfaceTint}
+              borderColor={BUYER_COLORS.border}
+            />
 
             <View style={styles.card}>
               <View style={styles.gradeRow}>
@@ -440,10 +744,10 @@ export function BuyerOrdersScreen({
                 </View>
               </View>
 
-              <View style={styles.budgetBox}>
-                <Text style={styles.budgetLabel}>{oT.maxBudget}</Text>
-                <Text style={styles.budgetVal}>
-                  {formatCurrency(Math.round(maxBudget))}
+              <View style={styles.totalAmountBox}>
+                <Text style={styles.totalAmountLabel}>{oT.totalAmountLabel}</Text>
+                <Text style={styles.totalAmountVal}>
+                  {formatNumber(totalRequestedKg)} {oT.kgUnit}
                 </Text>
               </View>
 
@@ -468,10 +772,23 @@ export function BuyerOrdersScreen({
               </View>
             </View>
 
+            {requestError ? (
+              <View style={styles.errorBanner}>
+                <Text style={styles.errorBannerText}>{requestError}</Text>
+              </View>
+            ) : null}
+
             <TouchableOpacity
               activeOpacity={0.88}
               style={styles.primaryBtn}
-              onPress={() => onChangeFlow('match')}
+              onPress={() => {
+                if (requestItems.length === 0 || totalRequestedKg <= 0) {
+                  setRequestError(oT.selectAtLeastOneError);
+                  return;
+                }
+                setRequestError(null);
+                onChangeFlow('match');
+              }}
             >
               <Text style={styles.primaryBtnText}>{oT.findFarmersBtn}</Text>
             </TouchableOpacity>
@@ -524,9 +841,11 @@ export function BuyerOrdersScreen({
             {sortedMatches.length === 0 ? (
               <View style={styles.emptyCard}>
                 <Text style={styles.emptyText}>
-                  {lang === 'bn'
-                    ? 'এখনো কোনো কৃষকের ফসল তালিকাভুক্ত হয়নি — সরাসরি চাহিদা পাঠান।'
-                    : 'No farmer harvests listed yet — you can still submit your order request.'}
+                  {requestItems.length > 0
+                    ? oT.noMatchingOffers
+                    : lang === 'bn'
+                      ? 'এখনো কোনো কৃষকের ফসল তালিকাভুক্ত হয়নি — সরাসরি চাহিদা পাঠান।'
+                      : 'No farmer harvests listed yet — you can still submit your order request.'}
                 </Text>
               </View>
             ) : (
@@ -549,6 +868,7 @@ export function BuyerOrdersScreen({
                         {lang === 'bn' ? farmer.cropBn : farmer.crop}{' '}
                         {formatNumber(farmer.kg)} {oT.kgUnit} •{' '}
                         {formatCurrency(farmer.pricePerKg)}
+                        {oT.perKg}
                       </Text>
                     </View>
 
@@ -575,67 +895,111 @@ export function BuyerOrdersScreen({
             )}
 
             <View style={styles.summaryBox}>
-              <View style={styles.summaryLine}>
-                <Text style={styles.summaryLabel}>{oT.subtotal}</Text>
-                <Text style={styles.summaryVal}>
-                  {formatCurrency(cropSubtotal)}
-                </Text>
-              </View>
-              <Text style={styles.deliveryBreakdown}>{oT.deliveryBreakdown}</Text>
-              <View style={styles.divider} />
-              <View style={styles.summaryLine}>
-                <Text style={styles.totalLabel}>{oT.totalLabel}</Text>
-                <Text style={styles.totalVal}>
-                  {formatCurrency(matchGrandTotal)}
-                </Text>
-              </View>
+              {pricedLines.length > 0 && (
+                <>
+                  <Text style={styles.requestedSummaryLabel}>
+                    {oT.requestedSummaryLabel}
+                  </Text>
+                  {pricedLines.map(({ item, offeredRate, lineTotal }) => (
+                    <View key={item.key} style={styles.offerLineRow}>
+                      <Text style={styles.offerLineName}>
+                        {lang === 'bn' ? item.nameBn : item.name} •{' '}
+                        {formatNumber(item.kg)} {oT.kgUnit}
+                      </Text>
+                      {offeredRate !== null && lineTotal !== null ? (
+                        <Text style={styles.offerLinePrice}>
+                          {formatCurrency(offeredRate)}
+                          {oT.perKg} = {formatCurrency(lineTotal)}
+                        </Text>
+                      ) : (
+                        <Text style={styles.offerLinePending}>
+                          {oT.awaitingOffer}
+                        </Text>
+                      )}
+                    </View>
+                  ))}
+                  <View style={styles.divider} />
+                </>
+              )}
+              {hasMatchedOffers ? (
+                <>
+                  <Text style={styles.offerNoteText}>{oT.priceFromOffersNote}</Text>
+                  <View style={styles.summaryLine}>
+                    <Text style={styles.summaryLabel}>{oT.subtotal}</Text>
+                    <Text style={styles.summaryVal}>
+                      {formatCurrency(cropSubtotal)}
+                    </Text>
+                  </View>
+                  <Text style={styles.deliveryBreakdown}>{oT.deliveryBreakdown}</Text>
+                  <View style={styles.divider} />
+                  <View style={styles.summaryLine}>
+                    <Text style={styles.totalLabel}>{oT.totalLabel}</Text>
+                    <Text style={styles.totalVal}>
+                      {formatCurrency(matchGrandTotal)}
+                    </Text>
+                  </View>
+                </>
+              ) : (
+                <Text style={styles.offerNoteText}>{oT.pricePendingNote}</Text>
+              )}
             </View>
 
             <TouchableOpacity
               activeOpacity={0.88}
               style={styles.primaryBtn}
               onPress={() => {
+                if (requestItems.length === 0 || totalRequestedKg <= 0) {
+                  onChangeFlow('request');
+                  return;
+                }
                 const leadFarmer = sortedMatches[0];
-                const titleParts: string[] = [];
-                const titlePartsBn: string[] = [];
-                if (tomatoKg > 0) {
-                  titleParts.push('Tomato');
-                  titlePartsBn.push('টমেটো');
-                }
-                if (potatoKg > 0) {
-                  titleParts.push('Potato');
-                  titlePartsBn.push('আলু');
-                }
-                if (extraOnion) {
-                  titleParts.push('Onion');
-                  titlePartsBn.push('পেঁয়াজ');
-                }
+                const primaryItem = requestItems.reduce((top, cur) =>
+                  cur.kg > top.kg ? cur : top
+                );
+                const title = formatOrderTitle(
+                  requestItems.map((i) => i.name),
+                  '&'
+                );
+                const titleBn = formatOrderTitle(
+                  requestItems.map((i) => i.nameBn),
+                  'ও'
+                );
                 onConfirmNewOrder({
-                  title: titleParts.join(' & ') || 'Fresh Produce',
-                  titleBn: titlePartsBn.join(' ও ') || 'তাজা সবজি',
+                  title: title || 'Fresh Produce',
+                  titleBn: titleBn || 'তাজা সবজি',
                   kg: totalRequestedKg,
-                  total: matchGrandTotal,
-                  slot: currentSlot.en,
-                  slotBn: currentSlot.bn,
-                  farmerName: leadFarmer?.name || 'Matched Farmer',
-                  farmerNameBn: leadFarmer?.nameBn || 'নির্বাচিত কৃষক',
-                  productId: tomatoKg >= potatoKg ? 'tomato' : 'potato',
+                  total: hasMatchedOffers ? matchGrandTotal : 0,
+                  slot: schedule.en,
+                  slotBn: schedule.bn,
+                  farmerName: leadFarmer?.name || 'Awaiting farmer offer',
+                  farmerNameBn: leadFarmer?.nameBn || 'কৃষকের অফার অপেক্ষমাণ',
+                  productId: primaryItem.productId,
                 });
+                setRequestItems([]);
+                setPickerOpen(true);
+                setCatalogQuery('');
+                setRequestError(null);
                 onSpeak(oT.confirmedToast);
               }}
             >
               <Text style={styles.primaryBtnText}>
-                {oT.confirmOrderBtn(formatCurrency(matchGrandTotal))}
+                {requestItems.length === 0
+                  ? oT.selectProductsFirstBtn
+                  : hasMatchedOffers
+                    ? oT.confirmOrderBtn(formatCurrency(matchGrandTotal))
+                    : oT.submitRequestBtn}
               </Text>
             </TouchableOpacity>
           </>
         )}
 
-        {/* Seller 05: Live delivery */}
+        {/* Seller 05: Order details & live delivery */}
         {flow === 'track' && activeOrder && (
           <BuyerTrackView
             lang={lang}
             order={activeOrder}
+            harvests={harvests}
+            onAssignFarmerOffer={onAssignFarmerOffer}
             onChangeFlow={onChangeFlow}
           />
         )}
@@ -645,6 +1009,8 @@ export function BuyerOrdersScreen({
           <BuyerReceiveView
             lang={lang}
             order={activeOrder}
+            onVerifyQr={() => onVerifyOrderQr(activeOrder.id)}
+            onSubmitReview={onSubmitReview}
             onConfirmPay={() => {
               onMarkDelivered(activeOrder.id);
               onSpeak(oT.paidToast);
@@ -657,9 +1023,20 @@ export function BuyerOrdersScreen({
           <BuyerSupplierView
             lang={lang}
             farmer={selectedSupplier}
-            onSubmitReview={() => {
+            reviews={reviews.filter(
+              (r) =>
+                r.targetRole === 'farmer' &&
+                r.targetName.toLowerCase() === selectedSupplier.name.toLowerCase()
+            )}
+            onSubmitReview={async (rating, comment) => {
+              await onSubmitReview({
+                orderId: activeOrder?.id || selectedSupplier.id,
+                targetRole: 'farmer',
+                targetName: selectedSupplier.name,
+                rating,
+                comment,
+              });
               onSpeak(oT.reviewSavedToast);
-              onChangeFlow('match');
             }}
           />
         )}
@@ -830,22 +1207,205 @@ const styles = StyleSheet.create({
   stepperControls: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
   },
   stepBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     backgroundColor: BUYER_COLORS.surfaceTint,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  stepVal: {
-    minWidth: 36,
+  stepInput: {
+    minWidth: 44,
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    borderRadius: 10,
+    backgroundColor: BUYER_COLORS.surfaceTint,
     textAlign: 'center',
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '800',
     color: BUYER_COLORS.navy,
+  },
+  removeBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#FEF2F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 2,
+  },
+  emptyRequestBox: {
+    paddingVertical: 8,
+    gap: 4,
+  },
+  emptyRequestTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: BUYER_COLORS.navy,
+  },
+  emptyRequestSub: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: BUYER_COLORS.textMuted,
+    lineHeight: 17,
+  },
+  catalogHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  catalogTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: BUYER_COLORS.navy,
+  },
+  selectedCountBadge: {
+    minWidth: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: BUYER_COLORS.navy,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 7,
+  },
+  selectedCountText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: BUYER_COLORS.white,
+  },
+  catalogSearchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: BUYER_COLORS.surfaceTint,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    height: 40,
+  },
+  catalogSearchInput: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+    color: BUYER_COLORS.navy,
+  },
+  categoryRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  categoryPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: BUYER_COLORS.surfaceTint,
+  },
+  categoryPillActive: {
+    backgroundColor: BUYER_COLORS.navy,
+  },
+  categoryPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: BUYER_COLORS.navy,
+  },
+  categoryPillTextActive: {
+    color: BUYER_COLORS.white,
+  },
+  catalogGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  catalogChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: BUYER_COLORS.surfaceTint,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.border,
+  },
+  catalogChipSelected: {
+    backgroundColor: BUYER_COLORS.navy,
+    borderColor: BUYER_COLORS.navy,
+  },
+  catalogChipText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: BUYER_COLORS.navy,
+  },
+  catalogChipTextSelected: {
+    color: BUYER_COLORS.white,
+  },
+  noCatalogText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: BUYER_COLORS.textMuted,
+    paddingVertical: 6,
+  },
+  customTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: BUYER_COLORS.navy,
+  },
+  customRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  customInput: {
+    backgroundColor: BUYER_COLORS.surfaceTint,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    height: 38,
+    fontSize: 12,
+    fontWeight: '700',
+    color: BUYER_COLORS.navy,
+  },
+  customNameInput: {
+    flex: 2.2,
+  },
+  customNumInput: {
+    flex: 0.9,
+    textAlign: 'center',
+  },
+  customAddBtn: {
+    backgroundColor: BUYER_COLORS.navy,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  customAddBtnDisabled: {
+    opacity: 0.45,
+  },
+  customAddBtnText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: BUYER_COLORS.white,
+  },
+  errorBanner: {
+    backgroundColor: '#FEF2F2',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  errorBannerText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#B91C1C',
+  },
+  requestedSummaryLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: BUYER_COLORS.navy,
+    lineHeight: 17,
   },
   divider: {
     height: 1,
@@ -914,7 +1474,39 @@ const styles = StyleSheet.create({
   gradePillTextActive: {
     color: BUYER_COLORS.white,
   },
-  budgetBox: {
+  pendingPriceText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: BUYER_COLORS.textMuted,
+  },
+  offerLineRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  offerLineName: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: BUYER_COLORS.navy,
+  },
+  offerLinePrice: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: BUYER_COLORS.navy,
+  },
+  offerLinePending: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: BUYER_COLORS.textMuted,
+  },
+  offerNoteText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: BUYER_COLORS.textSecondary,
+    lineHeight: 17,
+  },
+  totalAmountBox: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -922,13 +1514,13 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     padding: 12,
   },
-  budgetLabel: {
+  totalAmountLabel: {
     fontSize: 13,
     fontWeight: '700',
     color: BUYER_COLORS.navy,
   },
-  budgetVal: {
-    fontSize: 20,
+  totalAmountVal: {
+    fontSize: 19,
     fontWeight: '900',
     color: BUYER_COLORS.navy,
   },

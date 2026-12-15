@@ -4,13 +4,13 @@ import {
   Linking,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import {
   Camera,
   Check,
+  Clock,
   Heart,
   Minus,
   Package,
@@ -18,7 +18,7 @@ import {
   Plus,
   QrCode,
   ShieldCheck,
-  Star,
+  Sparkles,
   Truck,
 } from 'lucide-react-native';
 import {
@@ -30,34 +30,233 @@ import {
   FarmerMatch,
   formatCurrency,
   formatNumber,
+  HarvestListing,
   Language,
+  OrderReview,
   PRODUCT_IMAGES,
+  QrVerifyBox,
+  RatingReviewCard,
   RouteMapCard,
   SUPPORT_PHONE,
+  UserRole,
 } from '@krishi/shared';
 
 type TrackViewProps = {
   lang: Language;
   order: BuyerOrder;
+  harvests: HarvestListing[];
+  onAssignFarmerOffer: (orderId: string, harvest: HarvestListing) => Promise<void>;
   onChangeFlow: (flow: BuyerOrderFlow, orderId?: string) => void;
 };
 
-export function BuyerTrackView({ lang, order, onChangeFlow }: TrackViewProps) {
+export function BuyerTrackView({
+  lang,
+  order,
+  harvests,
+  onAssignFarmerOffer,
+  onChangeFlow,
+}: TrackViewProps) {
   const oT = BUYER_TRANSLATIONS[lang].orders;
-  const progress =
-    order.stage === 'delivered'
-      ? 0.9
-      : order.stage === 'on_the_way'
-        ? 0.65
-        : 0.3;
+  const [mountNowMs] = useState(() => Date.now());
+  const [assigningId, setAssigningId] = useState<string | null>(null);
+
+  const isAwaitingFarmer =
+    order.total <= 0 || order.farmerName === 'Awaiting farmer offer';
+  const isPreparing = !isAwaitingFarmer && (order.stage === 'preparing' || order.stage === 'scheduled');
+  const isOnTheWay = order.stage === 'on_the_way' || order.stage === 'delivered';
+
+  const matchingHarvests = harvests.filter((h) => {
+    const titleEn = order.title.toLowerCase();
+    const titleBn = order.titleBn.toLowerCase();
+    const cropEn = h.crop.toLowerCase();
+    const cropBn = h.cropBn.toLowerCase();
+    return (
+      titleEn.includes(cropEn) ||
+      titleBn.includes(cropBn) ||
+      h.productId === order.productId
+    );
+  });
+
+  if (isAwaitingFarmer) {
+    return (
+      <>
+        <View style={styles.etaCard}>
+          <View style={styles.etaTopRow}>
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={styles.etaLabel}>
+                {lang === 'bn' ? 'চাহিদার অবস্থা' : 'Request Status'}
+              </Text>
+              <Text style={styles.statusHeroTitle}>
+                {lang === 'bn'
+                  ? 'কৃষকের অফারের অপেক্ষায়'
+                  : 'Waiting for Matching Farmer'}
+              </Text>
+            </View>
+            <View style={styles.etaTimeBadge}>
+              <Clock color={BUYER_COLORS.white} size={16} />
+            </View>
+          </View>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.qcTitle}>
+            {lang === 'bn' ? order.titleBn : order.title} •{' '}
+            {formatNumber(order.kg)} {oT.kgUnit}
+          </Text>
+          <Text style={styles.qcSub}>
+            {lang === 'bn' ? order.slotBn : order.slot}
+          </Text>
+          {order.lotCode ? (
+            <Text style={styles.qcSub}>
+              {lang === 'bn' ? 'লট কোড:' : 'Lot Code:'} {order.lotCode}
+            </Text>
+          ) : null}
+          <View style={styles.divider} />
+          <Text style={styles.stepTextMuted}>
+            {lang === 'bn'
+              ? 'কোনো কৃষক এই পণ্যটি তালিকাভুক্ত করলে আপনাকে সাথে সাথে জানানো হবে এবং সরাসরি চাহিদা পাঠাতে পারবেন।'
+              : 'As soon as a farmer lists this produce, you will be notified automatically to send the request.'}
+          </Text>
+        </View>
+
+        {matchingHarvests.length > 0 ? (
+          <View style={styles.card}>
+            <View style={styles.matchAlertHeader}>
+              <Sparkles color={BUYER_COLORS.navy} size={16} strokeWidth={2.3} />
+              <Text style={styles.qcTitle}>
+                {lang === 'bn'
+                  ? 'কৃষক পাওয়া গেছে! এখনই অর্ডার পাঠান'
+                  : 'Farmer Available! Send Request Now'}
+              </Text>
+            </View>
+            {matchingHarvests.map((h) => {
+              const estTotal = order.kg * h.pricePerKg + 500;
+              return (
+                <View key={h.id} style={styles.offerMatchCard}>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={styles.driverTitle}>
+                      {lang === 'bn'
+                        ? h.farmerNameBn || h.farmerName
+                        : h.farmerName}
+                    </Text>
+                    <Text style={styles.driverSub}>
+                      {lang === 'bn' ? h.cropBn : h.crop} •{' '}
+                      {formatCurrency(h.pricePerKg)}/{oT.kgUnit} •{' '}
+                      {lang === 'bn' ? 'মোট' : 'Total'}:{' '}
+                      {formatCurrency(estTotal)}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    activeOpacity={0.85}
+                    style={styles.sendOfferBtn}
+                    disabled={assigningId === h.id}
+                    onPress={async () => {
+                      setAssigningId(h.id);
+                      try {
+                        await onAssignFarmerOffer(order.id, h);
+                      } finally {
+                        setAssigningId(null);
+                      }
+                    }}
+                  >
+                    <Text style={styles.sendOfferBtnText}>
+                      {assigningId === h.id
+                        ? '...'
+                        : lang === 'bn'
+                          ? 'চাহিদা পাঠান'
+                          : 'Send Request'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+      </>
+    );
+  }
+
+  if (isPreparing) {
+    return (
+      <>
+        <View style={styles.etaCard}>
+          <View style={styles.etaTopRow}>
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={styles.etaLabel}>
+                {lang === 'bn' ? 'অর্ডারের অবস্থা' : 'Order Status'}
+              </Text>
+              <Text style={styles.statusHeroTitle}>
+                {lang === 'bn'
+                  ? 'কৃষক পণ্য প্রস্তুত করছেন'
+                  : 'Farmer Preparing Order'}
+              </Text>
+            </View>
+            <View style={styles.etaTimeBadge}>
+              <Package color={BUYER_COLORS.white} size={16} />
+            </View>
+          </View>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.qcTitle}>
+            {lang === 'bn' ? order.titleBn : order.title} •{' '}
+            {formatNumber(order.kg)} {oT.kgUnit}
+          </Text>
+          <Text style={styles.qcSub}>
+            {lang === 'bn' ? order.farmerNameBn : order.farmerName} •{' '}
+            {formatCurrency(order.total)}
+          </Text>
+          <Text style={styles.qcSub}>
+            {lang === 'bn' ? order.slotBn : order.slot}
+          </Text>
+
+          <View style={styles.divider} />
+
+          <View style={styles.stepsList}>
+            <View style={styles.stepRow}>
+              <Check color={BUYER_COLORS.navy} size={17} strokeWidth={2.4} />
+              <Text style={styles.stepText}>
+                {lang === 'bn'
+                  ? '১. কৃষকের কাছে অর্ডার পাঠানো হয়েছে'
+                  : '1. Order request sent to farmer'}
+              </Text>
+            </View>
+            <View style={styles.stepRow}>
+              <Clock color={BUYER_COLORS.navy} size={17} strokeWidth={2.2} />
+              <Text style={styles.stepText}>
+                {lang === 'bn'
+                  ? `২. কৃষক ক্রেট ও QR (${order.lotCode || '#'}) প্রস্তুত করছেন`
+                  : `2. Farmer preparing crates & QR (${order.lotCode || '#'})`}
+              </Text>
+            </View>
+            <View style={styles.stepRow}>
+              <Truck color={BUYER_COLORS.textMuted} size={17} strokeWidth={2.1} />
+              <Text style={styles.stepTextMuted}>
+                {lang === 'bn'
+                  ? '৩. চালক সংগ্রহ করলে লাইভ ম্যাপ ও ট্র্যাকিং চালু হবে'
+                  : '3. Live map & tracking starts once rider picks up'}
+              </Text>
+            </View>
+          </View>
+        </View>
+      </>
+    );
+  }
+
+  const progress = order.stage === 'delivered' ? 0.9 : isOnTheWay ? 0.65 : 0.3;
+  const etaTarget = new Date(mountNowMs + (order.etaMins || 18) * 60000);
+  const etaClockLabel = etaTarget.toLocaleTimeString(
+    lang === 'bn' ? 'bn-BD' : 'en-US',
+    { hour: 'numeric', minute: '2-digit' }
+  );
 
   return (
     <>
-      {/* Mapbox-powered Route Map Card */}
+      {/* Mapbox-powered Route Map Card (only shown during active transit) */}
       <RouteMapCard
         lang={lang}
         badgeLabel={oT.routeMapLabel}
-        originLabel={oT.boguraLabel}
+        originLabel={lang === 'bn' ? order.farmerNameBn : order.farmerName}
         destinationLabel={lang === 'bn' ? 'দোকান' : 'Store'}
         distanceLabel={oT.mins(order.etaMins || 18)}
         accentColor={BUYER_COLORS.navy}
@@ -76,7 +275,7 @@ export function BuyerTrackView({ lang, order, onChangeFlow }: TrackViewProps) {
             </Text>
           </View>
           <View style={styles.etaTimeBadge}>
-            <Text style={styles.etaTimeText}>{oT.etaClock}</Text>
+            <Text style={styles.etaTimeText}>{etaClockLabel}</Text>
           </View>
         </View>
       </View>
@@ -147,13 +346,27 @@ export function BuyerTrackView({ lang, order, onChangeFlow }: TrackViewProps) {
 type ReceiveViewProps = {
   lang: Language;
   order: BuyerOrder;
+  onVerifyQr: () => Promise<void>;
+  onSubmitReview: (payload: {
+    orderId: string;
+    targetRole: UserRole;
+    targetName: string;
+    rating: number;
+    comment: string;
+  }) => Promise<void>;
   onConfirmPay: () => void;
 };
 
-export function BuyerReceiveView({ lang, order, onConfirmPay }: ReceiveViewProps) {
+export function BuyerReceiveView({
+  lang,
+  order,
+  onVerifyQr,
+  onSubmitReview,
+  onConfirmPay,
+}: ReceiveViewProps) {
   const oT = BUYER_TRANSLATIONS[lang].orders;
-  const [qrVerified, setQrVerified] = useState(true);
   const [spoiledKg, setSpoiledKg] = useState(0);
+  const [qrGateError, setQrGateError] = useState(false);
 
   const goodKg = Math.max(0, order.kg - spoiledKg);
   const unitPrice = order.kg > 0 ? Math.round(order.total / order.kg) : 0;
@@ -161,25 +374,33 @@ export function BuyerReceiveView({ lang, order, onConfirmPay }: ReceiveViewProps
 
   return (
     <>
-      {/* QR Lot Verification Banner */}
-      <TouchableOpacity
-        activeOpacity={0.84}
-        style={styles.qrBanner}
-        onPress={() => setQrVerified((v) => !v)}
-      >
-        <View style={styles.qrIconBox}>
-          <QrCode color={BUYER_COLORS.navy} size={22} strokeWidth={2.2} />
-        </View>
-        <View style={styles.qrTextCol}>
-          <Text style={styles.qrTitle}>{oT.qrBannerTitle}</Text>
-          <Text style={styles.qrSub}>{oT.qrBannerSub}</Text>
-        </View>
-        {qrVerified ? (
-          <View style={styles.verifiedPill}>
-            <Text style={styles.verifiedText}>{oT.qrVerifiedBadge}</Text>
-          </View>
-        ) : null}
-      </TouchableOpacity>
+      {/* Valid QR Lot Verification */}
+      <QrVerifyBox
+        lang={lang}
+        orderId={order.id}
+        crop={lang === 'bn' ? order.titleBn : order.title}
+        kg={order.kg}
+        lotCode={order.lotCode}
+        qrPayload={order.qrPayload}
+        isVerified={Boolean(order.buyerQrVerified)}
+        verifiedAt={order.buyerQrVerifiedAt}
+        accentColor={BUYER_COLORS.navy}
+        softColor={BUYER_COLORS.surfaceTint}
+        borderColor={BUYER_COLORS.border}
+        title={oT.qrBannerTitle}
+        subtitle={
+          order.riderQrVerified
+            ? lang === 'bn'
+              ? 'চালক কর্তৃক পিকআপ QR যাচাইকৃত • এখন গ্রহণের QR যাচাই করুন'
+              : 'Rider pickup QR verified • Scan/verify lot QR on arrival'
+            : oT.qrBannerSub
+        }
+        showQrPreview
+        onVerifySuccess={async () => {
+          setQrGateError(false);
+          await onVerifyQr();
+        }}
+      />
 
       {/* Dynamic Order Quality Counter */}
       <View style={styles.card}>
@@ -245,13 +466,74 @@ export function BuyerReceiveView({ lang, order, onConfirmPay }: ReceiveViewProps
         <Text style={styles.creditSub}>{oT.creditSub}</Text>
       </View>
 
+      {qrGateError && !order.buyerQrVerified ? (
+        <View style={styles.qrWarnBanner}>
+          <Text style={styles.qrWarnText}>
+            {lang === 'bn'
+              ? 'পেমেন্ট ছাড়ার আগে উপরে লটের QR কোড যাচাই করুন।'
+              : 'Please verify the delivery lot QR code above before releasing payment.'}
+          </Text>
+        </View>
+      ) : null}
+
       <TouchableOpacity
         activeOpacity={0.88}
         style={styles.primaryBtn}
-        onPress={onConfirmPay}
+        onPress={() => {
+          if (!order.buyerQrVerified) {
+            setQrGateError(true);
+            return;
+          }
+          setQrGateError(false);
+          onConfirmPay();
+        }}
       >
         <Text style={styles.primaryBtnText}>{oT.confirmPayBtn}</Text>
       </TouchableOpacity>
+
+      <RatingReviewCard
+        lang={lang}
+        title={
+          lang === 'bn'
+            ? 'কৃষকের পণ্যের মান মূল্যায়ন করুন'
+            : 'Rate Farmer Produce Quality'
+        }
+        subtitle={lang === 'bn' ? order.farmerNameBn : order.farmerName}
+        accentColor={BUYER_COLORS.navy}
+        softColor={BUYER_COLORS.surfaceTint}
+        borderColor={BUYER_COLORS.border}
+        onSubmit={(rating, comment) =>
+          onSubmitReview({
+            orderId: order.id,
+            targetRole: 'farmer',
+            targetName: order.farmerName,
+            rating,
+            comment,
+          })
+        }
+      />
+
+      <RatingReviewCard
+        lang={lang}
+        title={
+          lang === 'bn'
+            ? 'ডেলিভারি চালককে মূল্যায়ন করুন'
+            : 'Rate Rider Delivery Service'
+        }
+        subtitle={oT.driverTitle}
+        accentColor={BUYER_COLORS.navy}
+        softColor={BUYER_COLORS.surfaceTint}
+        borderColor={BUYER_COLORS.border}
+        onSubmit={(rating, comment) =>
+          onSubmitReview({
+            orderId: order.id,
+            targetRole: 'rider',
+            targetName: 'Rider',
+            rating,
+            comment,
+          })
+        }
+      />
     </>
   );
 }
@@ -259,18 +541,18 @@ export function BuyerReceiveView({ lang, order, onConfirmPay }: ReceiveViewProps
 type SupplierViewProps = {
   lang: Language;
   farmer: FarmerMatch;
-  onSubmitReview: () => void;
+  reviews: OrderReview[];
+  onSubmitReview: (rating: number, comment: string) => Promise<void>;
 };
 
 export function BuyerSupplierView({
   lang,
   farmer,
+  reviews,
   onSubmitReview,
 }: SupplierViewProps) {
   const oT = BUYER_TRANSLATIONS[lang].orders;
-  const [stars, setStars] = useState(5);
   const [favorite, setFavorite] = useState(true);
-  const [note, setNote] = useState('');
 
   return (
     <>
@@ -333,43 +615,16 @@ export function BuyerSupplierView({
       </View>
 
       {/* Star Rating & Review Card */}
-      <View style={styles.card}>
-        <Text style={styles.rateTitle}>{oT.ratePrompt}</Text>
-        <Text style={styles.rateHint}>{oT.rateHint}</Text>
-
-        <View style={styles.starsRow}>
-          {[1, 2, 3, 4, 5].map((value) => (
-            <TouchableOpacity
-              key={value}
-              activeOpacity={0.75}
-              onPress={() => setStars(value)}
-            >
-              <Star
-                color={BUYER_COLORS.navy}
-                fill={value <= stars ? BUYER_COLORS.navy : 'transparent'}
-                size={30}
-                strokeWidth={2}
-              />
-            </TouchableOpacity>
-          ))}
-        </View>
-
-        <TextInput
-          value={note}
-          onChangeText={setNote}
-          placeholder={oT.reviewPlaceholder}
-          placeholderTextColor={BUYER_COLORS.textMuted}
-          style={styles.reviewInput}
-        />
-      </View>
-
-      <TouchableOpacity
-        activeOpacity={0.88}
-        style={styles.primaryBtn}
-        onPress={onSubmitReview}
-      >
-        <Text style={styles.primaryBtnText}>{oT.submitReviewBtn}</Text>
-      </TouchableOpacity>
+      <RatingReviewCard
+        lang={lang}
+        title={oT.ratePrompt}
+        subtitle={oT.rateHint}
+        accentColor={BUYER_COLORS.navy}
+        softColor={BUYER_COLORS.surfaceTint}
+        borderColor={BUYER_COLORS.border}
+        reviews={reviews}
+        onSubmit={onSubmitReview}
+      />
     </>
   );
 }
@@ -880,6 +1135,51 @@ const styles = StyleSheet.create({
   primaryBtnText: {
     color: BUYER_COLORS.white,
     fontSize: 15,
+    fontWeight: '800',
+  },
+  qrWarnBanner: {
+    backgroundColor: '#FEF2F2',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  qrWarnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#B91C1C',
+  },
+  statusHeroTitle: {
+    fontSize: 20,
+    fontWeight: '900',
+    color: BUYER_COLORS.white,
+    letterSpacing: -0.3,
+  },
+  matchAlertHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  offerMatchCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: BUYER_COLORS.surfaceTint,
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.border,
+  },
+  sendOfferBtn: {
+    backgroundColor: BUYER_COLORS.navy,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 999,
+  },
+  sendOfferBtnText: {
+    color: BUYER_COLORS.white,
+    fontSize: 12,
     fontWeight: '800',
   },
 });

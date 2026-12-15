@@ -73,12 +73,62 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
   };
 }
 
+function ensureVoicesLoaded(): Promise<SpeechSynthesisVoice[]> {
+  const current = loadWebVoices();
+  if (current.length > 0) {
+    return Promise.resolve(current);
+  }
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    return Promise.resolve([]);
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve(loadWebVoices());
+    };
+
+    const prevHandler = window.speechSynthesis.onvoiceschanged;
+    window.speechSynthesis.onvoiceschanged = (ev) => {
+      if (typeof prevHandler === 'function') {
+        prevHandler.call(window.speechSynthesis, ev);
+      }
+      finish();
+    };
+
+    setTimeout(finish, 250);
+  });
+}
+
+function ensureNoReferrerMeta(): void {
+  if (typeof document === 'undefined' || !document.head) return;
+  if (document.getElementById('ankur-no-referrer-meta')) return;
+  try {
+    const meta = document.createElement('meta');
+    meta.id = 'ankur-no-referrer-meta';
+    meta.name = 'referrer';
+    meta.content = 'no-referrer';
+    document.head.appendChild(meta);
+  } catch {
+    // Ignore if head cannot be modified
+  }
+}
+
 function hasBengaliScript(text: string): boolean {
   return /[\u0980-\u09FF]/.test(text);
 }
 
-function pickBestVoice(lang: Language): SpeechSynthesisVoice | null {
-  const voices = loadWebVoices();
+function toBengaliDigits(text: string): string {
+  const bn = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+  return text.replace(/\d/g, (d) => bn[Number(d)] ?? d);
+}
+
+function pickBestVoice(
+  lang: Language,
+  voices: SpeechSynthesisVoice[] = loadWebVoices()
+): SpeechSynthesisVoice | null {
   if (voices.length === 0) return null;
 
   if (lang === 'bn') {
@@ -132,7 +182,7 @@ function splitSpeechChunks(text: string, maxLen = 160): string[] {
 function speakViaWebSynthesis(
   clean: string,
   resolvedLang: Language,
-  bestVoice: SpeechSynthesisVoice | null,
+  bestVoice: SpeechSynthesisVoice,
   callbacks?: {
     onDone?: () => void;
     onError?: () => void;
@@ -143,13 +193,11 @@ function speakViaWebSynthesis(
   }
   try {
     const utterance = new SpeechSynthesisUtterance(clean);
-    utterance.lang = resolvedLang === 'bn' ? 'bn-BD' : 'en-US';
+    utterance.voice = bestVoice;
+    utterance.lang =
+      bestVoice.lang || (resolvedLang === 'bn' ? 'bn-BD' : 'en-US');
     utterance.rate = resolvedLang === 'bn' ? 0.94 : 0.98;
     utterance.pitch = 1.02;
-
-    if (bestVoice) {
-      utterance.voice = bestVoice;
-    }
 
     let finished = false;
     const finish = (isErr = false) => {
@@ -169,8 +217,66 @@ function speakViaWebSynthesis(
   }
 }
 
-function playWebBengaliTtsChunks(
+function buildAudioChunkUrls(chunk: string, lang: Language): string[] {
+  const q = encodeURIComponent(chunk);
+  const tl = lang === 'bn' ? 'bn' : 'en';
+  return [
+    `/api/tts?lang=${tl}&q=${q}`,
+    `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${tl}&q=${q}`,
+    `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${tl}&q=${q}`,
+  ];
+}
+
+function playAudioUrlCandidates(
+  win: AudioWindow,
+  urls: string[],
+  urlIndex: number,
+  session: number,
+  playbackRate: number,
+  onFinished: () => void,
+  onAllFailed: () => void
+): void {
+  if (session !== audioSessionId) return;
+  if (urlIndex >= urls.length || !win.Audio) {
+    onAllFailed();
+    return;
+  }
+
+  const audio = new win.Audio(urls[urlIndex]);
+  audio.playbackRate = playbackRate;
+  activeAudio = audio;
+
+  const tryNextSource = () => {
+    if (session !== audioSessionId) return;
+    if (activeAudio === audio) {
+      activeAudio = null;
+    }
+    playAudioUrlCandidates(
+      win,
+      urls,
+      urlIndex + 1,
+      session,
+      playbackRate,
+      onFinished,
+      onAllFailed
+    );
+  };
+
+  audio.onended = () => {
+    if (session !== audioSessionId) return;
+    if (activeAudio === audio) {
+      activeAudio = null;
+    }
+    onFinished();
+  };
+  audio.onerror = tryNextSource;
+
+  audio.play().catch(tryNextSource);
+}
+
+function playWebAudioTtsChunks(
   clean: string,
+  resolvedLang: Language,
   session: number,
   callbacks?: {
     onDone?: () => void;
@@ -180,7 +286,10 @@ function playWebBengaliTtsChunks(
   const win = typeof window !== 'undefined' ? (window as AudioWindow) : undefined;
   if (!win?.Audio) return false;
 
+  ensureNoReferrerMeta();
+
   const chunks = splitSpeechChunks(clean, 160);
+  const playbackRate = resolvedLang === 'bn' ? 0.96 : 1.0;
   let idx = 0;
 
   const playNext = () => {
@@ -193,34 +302,21 @@ function playWebBengaliTtsChunks(
 
     const chunk = chunks[idx];
     idx += 1;
-    const url =
-      `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=bn&q=` +
-      encodeURIComponent(chunk);
+    const urls = buildAudioChunkUrls(chunk, resolvedLang);
 
-    const audio = new win.Audio!(url);
-    audio.playbackRate = 0.96;
-    activeAudio = audio;
-
-    audio.onended = () => {
-      if (session !== audioSessionId) return;
-      playNext();
-    };
-    audio.onerror = () => {
-      if (session !== audioSessionId) return;
-      activeAudio = null;
-      // Fallback to speechSynthesis if network/audio fails
-      if (!speakViaWebSynthesis(clean, 'bn', pickBestVoice('bn'), callbacks)) {
+    playAudioUrlCandidates(
+      win,
+      urls,
+      0,
+      session,
+      playbackRate,
+      playNext,
+      () => {
+        if (session !== audioSessionId) return;
+        activeAudio = null;
         callbacks?.onError?.();
       }
-    };
-
-    audio.play().catch(() => {
-      if (session !== audioSessionId) return;
-      activeAudio = null;
-      if (!speakViaWebSynthesis(clean, 'bn', pickBestVoice('bn'), callbacks)) {
-        callbacks?.onError?.();
-      }
-    });
+    );
   };
 
   playNext();
@@ -259,31 +355,39 @@ export function speakText(
     onError?: () => void;
   }
 ): void {
-  const clean = text.trim();
-  if (!clean) {
+  const trimmed = text.trim();
+  if (!trimmed) {
     callbacks?.onDone?.();
     return;
   }
 
   stopSpeaking();
   const currentSession = audioSessionId;
-  const resolvedLang: Language = hasBengaliScript(clean) ? 'bn' : lang;
+  const resolvedLang: Language = hasBengaliScript(trimmed) ? 'bn' : lang;
+  const clean = resolvedLang === 'bn' ? toBengaliDigits(trimmed) : trimmed;
   callbacks?.onStart?.();
 
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
-    const bestVoice = pickBestVoice(resolvedLang);
+    void ensureVoicesLoaded().then((voices) => {
+      if (currentSession !== audioSessionId) return;
 
-    // If Bengali is requested on Web and the browser has no local Bengali voice,
-    // use Bengali audio TTS so it actually speaks Bengali instead of falling back to an English voice.
-    if (resolvedLang === 'bn' && !bestVoice) {
-      if (playWebBengaliTtsChunks(clean, currentSession, callbacks)) {
+      const bestVoice = pickBestVoice(resolvedLang, voices);
+
+      // Tier 1: Genuine matching OS/browser voice (strictly Bengali for 'bn')
+      if (bestVoice && speakViaWebSynthesis(clean, resolvedLang, bestVoice, callbacks)) {
         return;
       }
-    }
 
-    if (speakViaWebSynthesis(clean, resolvedLang, bestVoice, callbacks)) {
-      return;
-    }
+      // Tier 2: Chunked audio TTS (/api/tts -> translate_tts no-referrer)
+      // Never fall back to speechSynthesis for 'bn' without a Bengali voice,
+      // because browsers without a Bengali voice speak with an English voice.
+      if (playWebAudioTtsChunks(clean, resolvedLang, currentSession, callbacks)) {
+        return;
+      }
+
+      callbacks?.onError?.();
+    });
+    return;
   }
 
   Speech.speak(clean, {

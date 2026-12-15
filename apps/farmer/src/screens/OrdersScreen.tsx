@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Image,
   Linking,
@@ -15,7 +15,6 @@ import {
   MapPin,
   Package,
   Phone,
-  QrCode,
   RotateCcw,
   Truck,
   Volume2,
@@ -25,11 +24,17 @@ import {
 import {
   cardShadow,
   COLORS,
+  DateTimeSchedulePicker,
+  generateLotQrData,
+  getDefaultScheduleSelection,
   getOrderDisplay,
   Language,
   Order,
   OrderStatus,
   PRODUCT_IMAGES,
+  QrCodeSvg,
+  RatingReviewCard,
+  ScheduleSelection,
   TRANSLATIONS,
 } from '@krishi/shared';
 import { ScreenHeader } from '../components/ScreenHeader';
@@ -52,8 +57,9 @@ type OrdersScreenProps = {
   onChangeLang: (lang: Language) => void;
   onBack: () => void;
   onSpeak: (text: string) => void;
-  onMarkPrepared: () => void;
-  onCompleteHandover: () => void;
+  onMarkPrepared: (order?: Order, schedule?: ScheduleSelection) => void;
+  onCompleteHandover: (order: Order) => void;
+  onSubmitRiderReview: (order: Order, rating: number, comment: string) => Promise<void>;
   onUpdateOrder: (id: string, status: OrderStatus) => void;
   onGoToMoney: () => void;
 };
@@ -71,6 +77,7 @@ export function OrdersScreen({
   onSpeak,
   onMarkPrepared,
   onCompleteHandover,
+  onSubmitRiderReview,
   onUpdateOrder,
   onGoToMoney,
 }: OrdersScreenProps) {
@@ -85,6 +92,9 @@ export function OrdersScreen({
   const activeAccepted = orders.find((o) => o.status === 'accepted') ?? null;
   const pendingDisplay = activePending ? getOrderDisplay(activePending, lang) : null;
   const acceptedDisplay = activeAccepted ? getOrderDisplay(activeAccepted, lang) : null;
+  const [pickupSchedule, setPickupSchedule] = useState<ScheduleSelection>(() =>
+    getDefaultScheduleSelection(1)
+  );
 
   const headerConfig = (() => {
     switch (activeTab) {
@@ -327,6 +337,20 @@ export function OrdersScreen({
                 </View>
               </View>
 
+              <DateTimeSchedulePicker
+                lang={lang}
+                value={pickupSchedule}
+                onChange={setPickupSchedule}
+                title={
+                  lang === 'bn'
+                    ? 'পিকআপের তারিখ ও সময় ঠিক করুন'
+                    : 'Set Pickup Date & Time'
+                }
+                accentColor={COLORS.primaryDark}
+                softColor={COLORS.surfaceMuted}
+                borderColor={COLORS.border}
+              />
+
               <TouchableOpacity
                 activeOpacity={0.86}
                 style={[
@@ -334,7 +358,9 @@ export function OrdersScreen({
                   orderPrepared && styles.handoverBtnDone,
                 ]}
                 onPress={
-                  orderPrepared ? () => onChangeTab('handover') : onMarkPrepared
+                  orderPrepared
+                    ? () => onChangeTab('handover')
+                    : () => onMarkPrepared(activeAccepted, pickupSchedule)
                 }
               >
                 <Check color={COLORS.white} size={20} strokeWidth={2.5} />
@@ -371,72 +397,110 @@ export function OrdersScreen({
         {/* 06 • Tracked Handover */}
         {activeTab === 'handover' &&
           (activeAccepted && acceptedDisplay ? (
-            <View style={styles.handoverOuterCard}>
-              <View style={styles.driverBanner}>
-                <View style={styles.driverAvatar}>
-                  <Truck color={COLORS.primary} size={22} strokeWidth={2.2} />
-                </View>
-                <View style={styles.driverInfo}>
-                  <Text style={styles.driverTitle}>{acceptedDisplay.shop}</Text>
-                  <Text style={styles.driverSub}>{acceptedDisplay.time}</Text>
-                </View>
-              </View>
+            (() => {
+              const qrData = generateLotQrData({
+                orderId: activeAccepted.id,
+                crop: activeAccepted.crop,
+                kg: activeAccepted.kg,
+              });
+              const resolvedLotCode = activeAccepted.lotCode || qrData.lotCode;
+              const resolvedQrPayload = activeAccepted.qrPayload || qrData.qrPayload;
+              const isHandedOver =
+                handoverDone || Boolean(activeAccepted.farmerHandedOverAt);
 
-              <View style={styles.qrCard}>
-                <View style={styles.qrLeftCol}>
-                  <View style={styles.qrBox}>
-                    <QrCode color={COLORS.text} size={66} strokeWidth={1.8} />
+              return (
+                <View style={styles.handoverOuterCard}>
+                  <View style={styles.driverBanner}>
+                    <View style={styles.driverAvatar}>
+                      <Truck color={COLORS.primary} size={22} strokeWidth={2.2} />
+                    </View>
+                    <View style={styles.driverInfo}>
+                      <Text style={styles.driverTitle}>{acceptedDisplay.shop}</Text>
+                      <Text style={styles.driverSub}>{acceptedDisplay.time}</Text>
+                    </View>
                   </View>
-                  <Text style={styles.qrCaption}>{hCopy.sampleQr}</Text>
-                </View>
 
-                <View style={styles.qrRightCol}>
-                  <Text style={styles.qrCrateTitle}>{acceptedDisplay.crop}</Text>
-                  <Text style={styles.qrWeight}>
-                    {formatFarmerNumber(activeAccepted.kg, lang)} {t.kgUnit}
-                  </Text>
-                  <Text style={styles.qrLot}>#{activeAccepted.id.slice(-4)}</Text>
-                  <Text style={styles.qrNote}>{hCopy.qrNote}</Text>
-                </View>
-              </View>
+                  <View style={styles.qrCard}>
+                    <View style={styles.qrLeftCol}>
+                      <QrCodeSvg
+                        value={resolvedQrPayload}
+                        size={122}
+                        color={COLORS.text}
+                        caption={resolvedLotCode}
+                      />
+                    </View>
 
-              <View style={styles.checkCard}>
-                <View style={styles.checkRow}>
-                  <Check color={COLORS.primary} size={17} strokeWidth={2.4} />
-                  <Text style={styles.checkText}>{hCopy.check1}</Text>
-                </View>
-                <View style={styles.checkRow}>
-                  <Check color={COLORS.primary} size={17} strokeWidth={2.4} />
-                  <Text style={styles.checkText}>{hCopy.check2}</Text>
-                </View>
-              </View>
+                    <View style={styles.qrRightCol}>
+                      <Text style={styles.qrCrateTitle}>{acceptedDisplay.crop}</Text>
+                      <Text style={styles.qrWeight}>
+                        {formatFarmerNumber(activeAccepted.kg, lang)} {t.kgUnit}
+                      </Text>
+                      <Text style={styles.qrLot}>{resolvedLotCode}</Text>
+                      <Text style={styles.qrNote}>{hCopy.qrNote}</Text>
+                    </View>
+                  </View>
 
-              <TouchableOpacity
-                activeOpacity={0.86}
-                style={[
-                  styles.handoverBtn,
-                  handoverDone && styles.handoverBtnDone,
-                ]}
-                onPress={onCompleteHandover}
-              >
-                <Check color={COLORS.white} size={19} strokeWidth={2.5} />
-                <Text style={styles.handoverBtnText}>
-                  {handoverDone ? hCopy.confirmedBtn : hCopy.confirmBtn}
-                </Text>
-              </TouchableOpacity>
+                  <View style={styles.checkCard}>
+                    <View style={styles.checkRow}>
+                      <Check color={COLORS.primary} size={17} strokeWidth={2.4} />
+                      <Text style={styles.checkText}>{hCopy.check1}</Text>
+                    </View>
+                    <View style={styles.checkRow}>
+                      <Check color={COLORS.primary} size={17} strokeWidth={2.4} />
+                      <Text style={styles.checkText}>{hCopy.check2}</Text>
+                    </View>
+                  </View>
 
-              {handoverDone ? (
-                <TouchableOpacity
-                  activeOpacity={0.82}
-                  style={styles.viewMoneyBtn}
-                  onPress={onGoToMoney}
-                >
-                  <Text style={styles.viewMoneyText}>{hCopy.viewMoneyBtn}</Text>
-                </TouchableOpacity>
-              ) : (
-                <Text style={styles.warnNote}>{hCopy.warnNote}</Text>
-              )}
-            </View>
+                  <TouchableOpacity
+                    activeOpacity={0.86}
+                    style={[
+                      styles.handoverBtn,
+                      isHandedOver && styles.handoverBtnDone,
+                    ]}
+                    onPress={() => onCompleteHandover(activeAccepted)}
+                  >
+                    <Check color={COLORS.white} size={19} strokeWidth={2.5} />
+                    <Text style={styles.handoverBtnText}>
+                      {isHandedOver ? hCopy.confirmedBtn : hCopy.confirmBtn}
+                    </Text>
+                  </TouchableOpacity>
+
+                  {isHandedOver ? (
+                    <>
+                      <TouchableOpacity
+                        activeOpacity={0.82}
+                        style={styles.viewMoneyBtn}
+                        onPress={onGoToMoney}
+                      >
+                        <Text style={styles.viewMoneyText}>{hCopy.viewMoneyBtn}</Text>
+                      </TouchableOpacity>
+
+                      <RatingReviewCard
+                        lang={lang}
+                        title={
+                          lang === 'bn'
+                            ? 'চালকের সংগ্রহ অভিজ্ঞতা মূল্যায়ন করুন'
+                            : 'Rate Rider Pickup Experience'
+                        }
+                        subtitle={
+                          lang === 'bn'
+                            ? 'সময়মতো আসা ও ক্রেট যত্নে নেওয়া সম্পর্কে জানান'
+                            : 'Share feedback on pickup timing and crate handling'
+                        }
+                        accentColor={COLORS.primaryDark}
+                        softColor={COLORS.surfaceMuted}
+                        borderColor={COLORS.border}
+                        onSubmit={(rating, comment) =>
+                          onSubmitRiderReview(activeAccepted, rating, comment)
+                        }
+                      />
+                    </>
+                  ) : (
+                    <Text style={styles.warnNote}>{hCopy.warnNote}</Text>
+                  )}
+                </View>
+              );
+            })()
           ) : (
             <View style={styles.emptyCard}>
               <Truck color={COLORS.primary} size={38} strokeWidth={1.8} />

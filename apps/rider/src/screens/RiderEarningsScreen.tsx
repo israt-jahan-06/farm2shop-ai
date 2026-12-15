@@ -6,6 +6,7 @@ import {
   formatCurrency,
   formatNumber,
   Language,
+  OrderReview,
   RIDER_COLORS,
   RIDER_TRANSLATIONS,
   RiderTrip,
@@ -15,6 +16,7 @@ import { RiderHeader } from '../components/RiderHeader';
 type RiderEarningsScreenProps = {
   lang: Language;
   trips: RiderTrip[];
+  reviews: OrderReview[];
   isSpeaking: boolean;
   onChangeLang: (lang: Language) => void;
   onBack: () => void;
@@ -24,6 +26,7 @@ type RiderEarningsScreenProps = {
 export function RiderEarningsScreen({
   lang,
   trips,
+  reviews,
   isSpeaking,
   onChangeLang,
   onBack,
@@ -35,6 +38,10 @@ export function RiderEarningsScreen({
   const deliveredEarnings = deliveredTrips.reduce((sum, t) => sum + t.fee, 0);
   const pendingEarnings = pendingTrips.reduce((sum, t) => sum + t.fee, 0);
   const speechText = e.reportSpeech(deliveredEarnings, pendingEarnings);
+  const avgRatingText =
+    reviews.length > 0
+      ? `${(reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length).toFixed(1)} (${formatNumber(reviews.length)})`
+      : '—';
 
   return (
     <View style={styles.screen}>
@@ -87,10 +94,17 @@ export function RiderEarningsScreen({
               {lang === 'bn' ? 'মোট সম্পন্ন ট্রিপ' : 'Completed trips'}
             </Text>
             <View style={styles.ratingRow}>
-              <Star color={RIDER_COLORS.teal} fill={RIDER_COLORS.teal} size={15} />
               <Text style={styles.rowVal}>
                 {formatNumber(deliveredTrips.length)} / {formatNumber(trips.length)}
               </Text>
+            </View>
+          </View>
+
+          <View style={styles.row}>
+            <Text style={styles.rowLabel}>{e.ratingLabel}</Text>
+            <View style={styles.ratingRow}>
+              <Star color={RIDER_COLORS.teal} fill={RIDER_COLORS.teal} size={15} />
+              <Text style={styles.rowVal}>{avgRatingText}</Text>
             </View>
           </View>
         </View>

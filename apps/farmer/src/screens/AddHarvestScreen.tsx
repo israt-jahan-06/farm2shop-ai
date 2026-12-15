@@ -12,9 +12,12 @@ import { Camera, Check, Mic, Volume2 } from 'lucide-react-native';
 import {
   cardShadow,
   COLORS,
+  DateTimeSchedulePicker,
+  getDefaultScheduleSelection,
   Language,
   PRODUCT_IMAGES,
   ProductId,
+  ScheduleSelection,
   startListening,
   stopListening,
 } from '@krishi/shared';
@@ -63,6 +66,9 @@ export function AddHarvestScreen({
   const [kgText, setKgText] = useState('');
   const [priceText, setPriceText] = useState('');
   const [hasPhoto, setHasPhoto] = useState(false);
+  const [harvestSchedule, setHarvestSchedule] = useState<ScheduleSelection>(() =>
+    getDefaultScheduleSelection(0)
+  );
   const [isListening, setIsListening] = useState(false);
   const [spokenText, setSpokenText] = useState<string | null>(null);
   const [sttError, setSttError] = useState<string | null>(null);
@@ -179,8 +185,8 @@ export function AddHarvestScreen({
       cropBn,
       kg: Math.round(kgNum),
       pricePerKg: Math.round(priceNum),
-      quote: `${Math.round(kgNum)} kg ${cropEn}`,
-      quoteBn: `${formatFarmerNumber(Math.round(kgNum), 'bn')} কেজি ${cropBn}`,
+      quote: `${Math.round(kgNum)} kg ${cropEn} • ${harvestSchedule.en}`,
+      quoteBn: `${formatFarmerNumber(Math.round(kgNum), 'bn')} কেজি ${cropBn} • ${harvestSchedule.bn}`,
       hasPhoto,
       listedAt: new Date().toISOString(),
     });
@@ -352,6 +358,16 @@ export function AddHarvestScreen({
 
           {formError ? <Text style={styles.errorText}>{formError}</Text> : null}
         </View>
+
+        <DateTimeSchedulePicker
+          lang={lang}
+          value={harvestSchedule}
+          onChange={setHarvestSchedule}
+          title={lang === 'bn' ? 'ফসল তোলার ও দেওয়ার সময়' : 'Harvest & Availability Schedule'}
+          accentColor={COLORS.primaryDark}
+          softColor={COLORS.surfaceMuted}
+          borderColor={COLORS.border}
+        />
 
         <TouchableOpacity
           activeOpacity={0.82}
