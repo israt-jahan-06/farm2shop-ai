@@ -3,9 +3,6 @@ import {
   ActivityIndicator,
   Animated,
   Easing,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -14,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import {
+  Check,
   CheckCircle2,
   Mic,
   MicOff,
@@ -22,9 +20,8 @@ import {
   Volume2,
   X,
 } from 'lucide-react-native';
-import { cardShadow, COLORS, Language } from '@krishi/shared';
-import { isGeminiConfigured } from '../agent/farmerAgentPlanner';
-import { AgentTurn } from '../agent/types';
+import { COLORS, Language } from '@krishi/shared';
+import { AgentTurn, PendingConfirmation } from '../agent/types';
 
 type VoiceAgentModalProps = {
   visible: boolean;
@@ -35,71 +32,45 @@ type VoiceAgentModalProps = {
   liveTranscript: string;
   voiceError: string | null;
   history: AgentTurn[];
+  pendingConfirmation?: PendingConfirmation | null;
+  awaitingFollowUp?: boolean;
   onClose: () => void;
   onToggleListening: () => void;
   onSubmitCommand: (text: string) => void;
+  onConfirmPending?: () => void;
+  onCancelPending?: () => void;
   onSpeak: (text: string) => void;
 };
 
-const QUICK_COMMANDS: Record<Language, { label: string; command: string }[]> = {
+const QUICK_EXAMPLES: Record<Language, { label: string; command: string }[]> = {
   bn: [
-    { label: '৫০ কেজি আলু বিক্রি করো', command: '৫০ কেজি আলু বিক্রি লিস্ট করো' },
-    { label: 'সব অর্ডার গ্রহণ করো', command: 'সব অর্ডার গ্রহণ করো' },
-    { label: 'ক্রেট রেডি করেছি', command: 'ক্রেট প্যাক করে রেডি করেছি' },
+    { label: '৫০ কেজি আলু ৪০৳ বিক্রি', command: '৫০ কেজি আলু ৪০ টাকা দরে বিক্রি করো' },
+    { label: 'অর্ডার গ্রহণ ও প্রস্তুত', command: 'নতুন অর্ডার গ্রহণ করে ক্রেট প্রস্তুত করো' },
     { label: 'হস্তান্তর সম্পন্ন করো', command: 'ড্রাইভারের কাছে হস্তান্তর সম্পন্ন করো' },
-    { label: 'আজকের বাজার দর বলো', command: 'আজকের বাজার দর বলো' },
-    { label: 'সাপ্তাহিক আয় দেখাও', command: 'সাপ্তাহিক আয় ও লাভ দেখাও' },
-    { label: 'টাকা কাটার অভিযোগ দাও', command: 'টাকা কাটার অভিযোগ জমা দাও' },
-    { label: 'আজকের অবস্থা বলো', command: 'আমার আজকের অবস্থা ও পরের কাজ বলো' },
   ],
   en: [
-    { label: 'List 50 kg potatoes', command: 'List 50 kg potatoes' },
-    { label: 'Accept all orders', command: 'Accept all orders' },
-    { label: 'Mark crates ready', command: 'Mark crates ready for pickup' },
+    { label: 'Sell 50 kg potato @ ৳40', command: 'Sell 50 kg potato at 40 taka' },
+    { label: 'Accept & prepare order', command: 'Accept the order and mark crates ready' },
     { label: 'Complete handover', command: 'Complete handover to driver' },
-    { label: 'Read market rates', command: 'Read today market rates' },
-    { label: 'Show weekly profit', command: 'Show my weekly profit' },
-    { label: 'Submit dispute', command: 'Submit payment deduction dispute' },
-    { label: 'Daily summary', command: 'Give me my daily status summary' },
   ],
 };
 
 const COPY = {
   bn: {
-    title: 'অঙ্কুর ভয়েস এআই এজেন্ট',
-    geminiBadge: 'Gemini AI সক্রিয়',
-    localBadge: 'স্মার্ট ভয়েস এজেন্ট',
-    subtitle: 'মুখে বলুন — ফসল লিস্ট, অর্ডার, প্যাকিং, হস্তান্তর, টাকা বা কল সব নিজেই করে দেবে',
-    listening: 'শুনছি... এখন নির্দেশ দিন',
-    processing: 'কাজ সম্পন্ন করা হচ্ছে...',
-    idlePrompt: 'মাইকে চাপ দিয়ে কথা বলুন',
-    liveLabel: 'আপনি বলছেন:',
-    youSaid: 'আপনার নির্দেশ',
-    agentReplied: 'এআই এজেন্টের উত্তর',
-    actionsDone: 'সম্পন্ন কাজসমূহ',
-    quickTitle: 'দ্রুত ভয়েস নির্দেশ উদাহরণ',
-    placeholder: 'অথবা এখানে নির্দেশ লিখুন...',
-    emptyTitle: 'কী করতে চান মুখে বলুন',
-    emptySub:
-      'যেমন: "৮০ কেজি টমেটো ৪৫ টাকা দরে লিস্ট করো" অথবা "নতুন অর্ডার গ্রহণ করো এবং ক্রেট রেডি করো"',
+    listening: 'শুনছি... এখন বলুন',
+    processing: 'কাজ করা হচ্ছে...',
+    placeholder: 'বলুন বা লিখুন (যেমন: ৫০ কেজি আলু বিক্রি)...',
+    followUpPlaceholder: 'প্রশ্নের উত্তর বলুন বা লিখুন...',
+    confirmBtn: 'হ্যাঁ, নিশ্চিত',
+    cancelBtn: 'বাতিল',
   },
   en: {
-    title: 'Ankur Voice AI Agent',
-    geminiBadge: 'Gemini AI Active',
-    localBadge: 'Smart Voice Agent',
-    subtitle: 'Speak any instruction — list crops, manage orders, pack, handover, check money, or call',
-    listening: 'Listening... speak your instruction',
-    processing: 'Executing your actions...',
-    idlePrompt: 'Tap the mic and speak',
-    liveLabel: 'Hearing:',
-    youSaid: 'Your instruction',
-    agentReplied: 'AI Agent reply',
-    actionsDone: 'Actions executed',
-    quickTitle: 'Try a voice instruction',
-    placeholder: 'Or type / dictate an instruction...',
-    emptyTitle: 'Speak any activity hands-free',
-    emptySub:
-      'Example: "List 80 kg tomatoes at 45 taka" or "Accept the new order and mark crates ready"',
+    listening: 'Listening... speak now',
+    processing: 'Running action...',
+    placeholder: 'Speak or type (e.g. Sell 50 kg potato)...',
+    followUpPlaceholder: 'Answer by voice or text...',
+    confirmBtn: 'Confirm',
+    cancelBtn: 'Cancel',
   },
 } as const;
 
@@ -112,15 +83,21 @@ export function VoiceAgentModal({
   liveTranscript,
   voiceError,
   history,
+  pendingConfirmation = null,
+  awaitingFollowUp = false,
   onClose,
   onToggleListening,
   onSubmitCommand,
+  onConfirmPending,
+  onCancelPending,
   onSpeak,
 }: VoiceAgentModalProps) {
   const c = COPY[lang];
-  const geminiEnabled = isGeminiConfigured();
   const [draftText, setDraftText] = useState('');
+  const [showTips, setShowTips] = useState(false);
   const [pulseAnim] = useState(() => new Animated.Value(1));
+
+  const latestTurn = history[0];
 
   useEffect(() => {
     if (!isListening) {
@@ -131,14 +108,14 @@ export function VoiceAgentModal({
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(pulseAnim, {
-          toValue: 1.2,
-          duration: 480,
+          toValue: 1.15,
+          duration: 460,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: true,
         }),
         Animated.timing(pulseAnim, {
           toValue: 1,
-          duration: 480,
+          duration: 460,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: true,
         }),
@@ -148,505 +125,433 @@ export function VoiceAgentModal({
     return () => loop.stop();
   }, [isListening, pulseAnim]);
 
+  if (!visible) return null;
+
   const handleSend = () => {
     const trimmed = draftText.trim();
     if (!trimmed || isProcessing) return;
     setDraftText('');
+    setShowTips(false);
     onSubmitCommand(trimmed);
   };
 
+  const hasStatusStrip = Boolean(
+    isListening || isProcessing || liveTranscript || voiceError || latestTurn
+  );
+
   return (
-    <Modal
-      visible={visible}
-      animationType="slide"
-      transparent
-      onRequestClose={onClose}
-    >
-      <KeyboardAvoidingView
-        style={styles.backdrop}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+    <View style={styles.dockWrap}>
+      {/* Live Status / Reply Strip (stays compact so screen above remains visible) */}
+      {hasStatusStrip ? (
+        <View style={styles.statusStrip}>
+          {voiceError ? (
+            <Text style={styles.errorText} numberOfLines={2}>
+              {voiceError}
+            </Text>
+          ) : isListening || isProcessing ? (
+            <View style={styles.turnStrip}>
+              <View style={styles.liveRow}>
+                <View style={styles.liveDot} />
+                <Text style={styles.liveStatusText} numberOfLines={2}>
+                  {isProcessing
+                    ? c.processing
+                    : liveTranscript
+                      ? `“${liveTranscript}”`
+                      : c.listening}
+                </Text>
+              </View>
+              {pendingConfirmation ? (
+                <View style={styles.confirmRow}>
+                  <TouchableOpacity
+                    activeOpacity={0.85}
+                    style={styles.confirmBtn}
+                    disabled={isProcessing}
+                    onPress={onConfirmPending}
+                  >
+                    <Check color={COLORS.white} size={14} strokeWidth={2.5} />
+                    <Text style={styles.confirmBtnText}>{c.confirmBtn}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    activeOpacity={0.85}
+                    style={styles.cancelBtn}
+                    disabled={isProcessing}
+                    onPress={onCancelPending}
+                  >
+                    <X color={COLORS.textSecondary} size={14} strokeWidth={2.4} />
+                    <Text style={styles.cancelBtnText}>{c.cancelBtn}</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+            </View>
+          ) : latestTurn ? (
+            <View style={styles.turnStrip}>
+              <View style={styles.replyRow}>
+                <Text
+                  style={styles.replyText}
+                  numberOfLines={pendingConfirmation || awaitingFollowUp ? 3 : 2}
+                >
+                  {pendingConfirmation ? pendingConfirmation.summary : latestTurn.reply}
+                </Text>
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  style={styles.speakBtn}
+                  onPress={() =>
+                    onSpeak(
+                      pendingConfirmation
+                        ? pendingConfirmation.summary
+                        : latestTurn.reply
+                    )
+                  }
+                >
+                  <Volume2
+                    color={isSpeaking ? COLORS.primaryBright : COLORS.primaryDark}
+                    size={16}
+                    strokeWidth={2.3}
+                  />
+                </TouchableOpacity>
+              </View>
+
+              {pendingConfirmation ? (
+                <View style={styles.confirmRow}>
+                  <TouchableOpacity
+                    activeOpacity={0.85}
+                    style={styles.confirmBtn}
+                    disabled={isProcessing}
+                    onPress={onConfirmPending}
+                  >
+                    <Check color={COLORS.white} size={14} strokeWidth={2.5} />
+                    <Text style={styles.confirmBtnText}>{c.confirmBtn}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    activeOpacity={0.85}
+                    style={styles.cancelBtn}
+                    disabled={isProcessing}
+                    onPress={onCancelPending}
+                  >
+                    <X color={COLORS.textSecondary} size={14} strokeWidth={2.4} />
+                    <Text style={styles.cancelBtnText}>{c.cancelBtn}</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : latestTurn.actions.length > 0 ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.actionChipsRow}
+                >
+                  {latestTurn.actions.map((act) => (
+                    <View key={act.id} style={styles.actionPill}>
+                      <CheckCircle2
+                        color={COLORS.primaryDark}
+                        size={12}
+                        strokeWidth={2.5}
+                      />
+                      <Text style={styles.actionPillText}>{act.label}</Text>
+                    </View>
+                  ))}
+                </ScrollView>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Optional Single-Line Quick Examples */}
+      {!pendingConfirmation &&
+      !awaitingFollowUp &&
+      (showTips || (!hasStatusStrip && history.length === 0)) ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.quickRow}
+        >
+          {QUICK_EXAMPLES[lang].map((item) => (
+            <TouchableOpacity
+              key={item.command}
+              activeOpacity={0.82}
+              style={styles.quickChip}
+              disabled={isProcessing}
+              onPress={() => {
+                setShowTips(false);
+                onSubmitCommand(item.command);
+              }}
+            >
+              <Text style={styles.quickChipText}>{item.label}</Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      ) : null}
+
+      {/* Minimal Docked Control Bar */}
+      <View style={styles.controlBar}>
         <TouchableOpacity
-          style={styles.backdropDismiss}
-          activeOpacity={1}
-          onPress={onClose}
+          activeOpacity={0.86}
+          style={styles.micWrap}
+          disabled={isProcessing}
+          onPress={onToggleListening}
+        >
+          <Animated.View
+            style={[
+              styles.micPulse,
+              isListening && styles.micPulseActive,
+              { transform: [{ scale: pulseAnim }] },
+            ]}
+          />
+          <View style={[styles.micBtn, isListening && styles.micBtnListening]}>
+            {isProcessing ? (
+              <ActivityIndicator color={COLORS.white} size="small" />
+            ) : isListening ? (
+              <MicOff color={COLORS.white} size={18} strokeWidth={2.3} />
+            ) : (
+              <Mic color={COLORS.white} size={18} strokeWidth={2.3} />
+            )}
+          </View>
+        </TouchableOpacity>
+
+        <TextInput
+          style={styles.input}
+          value={draftText}
+          onChangeText={setDraftText}
+          placeholder={awaitingFollowUp || pendingConfirmation ? c.followUpPlaceholder : c.placeholder}
+          placeholderTextColor={COLORS.textMuted}
+          returnKeyType="send"
+          onSubmitEditing={handleSend}
+          editable={!isProcessing}
         />
 
-        <View style={styles.sheet}>
-          <View style={styles.handle} />
-
-          {/* Header */}
-          <View style={styles.headerRow}>
-            <View style={styles.headerTitleCol}>
-              <View style={styles.badgeRow}>
-                <View style={styles.aiBadge}>
-                  <Sparkles color={COLORS.primaryDark} size={13} strokeWidth={2.4} />
-                  <Text style={styles.aiBadgeText}>
-                    {geminiEnabled ? c.geminiBadge : c.localBadge}
-                  </Text>
-                </View>
-              </View>
-              <Text style={styles.title}>{c.title}</Text>
-              <Text style={styles.subtitle}>{c.subtitle}</Text>
-            </View>
-
-            <TouchableOpacity
-              accessibilityLabel="Close AI agent"
-              activeOpacity={0.8}
-              style={styles.closeBtn}
-              onPress={onClose}
-            >
-              <X color={COLORS.textSecondary} size={19} strokeWidth={2.4} />
-            </TouchableOpacity>
-          </View>
-
-          <ScrollView
-            style={styles.scroll}
-            contentContainerStyle={styles.scrollContent}
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
+        {draftText.trim() ? (
+          <TouchableOpacity
+            activeOpacity={0.85}
+            style={styles.iconActionBtn}
+            disabled={isProcessing}
+            onPress={handleSend}
           >
-            {/* Central Pulsing Mic Control */}
-            <TouchableOpacity
-              activeOpacity={0.88}
-              style={styles.micZone}
-              onPress={onToggleListening}
-              disabled={isProcessing}
-            >
-              <View style={styles.micWrap}>
-                <Animated.View
-                  style={[
-                    styles.micRing,
-                    isListening && styles.micRingActive,
-                    { transform: [{ scale: pulseAnim }] },
-                  ]}
-                />
-                <View
-                  style={[
-                    styles.micBtn,
-                    isListening && styles.micBtnListening,
-                  ]}
-                >
-                  {isProcessing ? (
-                    <ActivityIndicator color={COLORS.white} size="small" />
-                  ) : isListening ? (
-                    <MicOff color={COLORS.white} size={28} strokeWidth={2.3} />
-                  ) : (
-                    <Mic color={COLORS.white} size={28} strokeWidth={2.3} />
-                  )}
-                </View>
-              </View>
+            <Send color={COLORS.white} size={15} strokeWidth={2.3} />
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity
+            activeOpacity={0.8}
+            style={[styles.iconMutedBtn, showTips && styles.iconMutedBtnActive]}
+            onPress={() => setShowTips((v) => !v)}
+          >
+            <Sparkles color={COLORS.primaryDark} size={15} strokeWidth={2.3} />
+          </TouchableOpacity>
+        )}
 
-              <Text style={styles.micStatus}>
-                {isProcessing
-                  ? c.processing
-                  : isListening
-                    ? c.listening
-                    : c.idlePrompt}
-              </Text>
-
-              {liveTranscript ? (
-                <View style={styles.liveBox}>
-                  <Text style={styles.liveLabel}>{c.liveLabel}</Text>
-                  <Text style={styles.liveText}>{liveTranscript}</Text>
-                </View>
-              ) : null}
-
-              {voiceError ? (
-                <Text style={styles.errorText}>{voiceError}</Text>
-              ) : null}
-            </TouchableOpacity>
-
-            {/* Conversation & Executed Actions */}
-            {history.length === 0 ? (
-              <View style={styles.emptyCard}>
-                <Text style={styles.emptyTitle}>{c.emptyTitle}</Text>
-                <Text style={styles.emptySub}>{c.emptySub}</Text>
-              </View>
-            ) : (
-              history.slice(0, 4).map((turn) => (
-                <View key={turn.id} style={styles.turnCard}>
-                  <View style={styles.userBubble}>
-                    <Text style={styles.bubbleMeta}>{c.youSaid}</Text>
-                    <Text style={styles.userText}>“{turn.transcript}”</Text>
-                  </View>
-
-                  <View style={styles.replyBubble}>
-                    <View style={styles.replyHeader}>
-                      <Text style={styles.replyMeta}>{c.agentReplied}</Text>
-                      <TouchableOpacity
-                        activeOpacity={0.75}
-                        onPress={() => onSpeak(turn.reply)}
-                      >
-                        <Volume2
-                          color={isSpeaking ? COLORS.primaryBright : COLORS.primaryDark}
-                          size={17}
-                          strokeWidth={2.3}
-                        />
-                      </TouchableOpacity>
-                    </View>
-                    <Text style={styles.replyText}>{turn.reply}</Text>
-
-                    {turn.actions.length > 0 ? (
-                      <View style={styles.actionsBox}>
-                        <Text style={styles.actionsHeading}>{c.actionsDone}</Text>
-                        {turn.actions.map((act) => (
-                          <View key={act.id} style={styles.actionRow}>
-                            <CheckCircle2
-                              color={COLORS.primaryDark}
-                              size={15}
-                              strokeWidth={2.4}
-                            />
-                            <Text style={styles.actionLabel}>{act.label}</Text>
-                          </View>
-                        ))}
-                      </View>
-                    ) : null}
-                  </View>
-                </View>
-              ))
-            )}
-
-            {/* Quick Voice Command Chips */}
-            <View style={styles.quickSection}>
-              <Text style={styles.quickTitle}>{c.quickTitle}</Text>
-              <View style={styles.chipGrid}>
-                {QUICK_COMMANDS[lang].map((item) => (
-                  <TouchableOpacity
-                    key={item.command}
-                    activeOpacity={0.82}
-                    style={styles.quickChip}
-                    disabled={isProcessing}
-                    onPress={() => onSubmitCommand(item.command)}
-                  >
-                    <Text style={styles.quickChipText}>{item.label}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-          </ScrollView>
-
-          {/* Bottom Dictation / Text Command Input */}
-          <View style={styles.inputBar}>
-            <TextInput
-              style={styles.textInput}
-              value={draftText}
-              onChangeText={setDraftText}
-              placeholder={c.placeholder}
-              placeholderTextColor={COLORS.textMuted}
-              returnKeyType="send"
-              onSubmitEditing={handleSend}
-              editable={!isProcessing}
-            />
-            <TouchableOpacity
-              activeOpacity={0.85}
-              style={[
-                styles.sendBtn,
-                (!draftText.trim() || isProcessing) && styles.sendBtnDisabled,
-              ]}
-              disabled={!draftText.trim() || isProcessing}
-              onPress={handleSend}
-            >
-              <Send color={COLORS.white} size={17} strokeWidth={2.3} />
-            </TouchableOpacity>
-          </View>
-        </View>
-      </KeyboardAvoidingView>
-    </Modal>
+        <TouchableOpacity
+          accessibilityLabel="Close voice bar"
+          activeOpacity={0.8}
+          style={styles.closeBtn}
+          onPress={onClose}
+        >
+          <X color={COLORS.textSecondary} size={16} strokeWidth={2.4} />
+        </TouchableOpacity>
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 29, 18, 0.5)',
-    justifyContent: 'flex-end',
+  dockWrap: {
+    backgroundColor: COLORS.surface,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+    paddingHorizontal: 14,
+    paddingTop: 8,
+    paddingBottom: 6,
+    gap: 8,
   },
-  backdropDismiss: {
-    flex: 1,
+  statusStrip: {
+    backgroundColor: COLORS.primarySoft,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
   },
-  sheet: {
-    backgroundColor: COLORS.bg,
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    maxHeight: '86%',
-    paddingTop: 10,
-    paddingBottom: Platform.OS === 'ios' ? 24 : 14,
-  },
-  handle: {
-    width: 44,
-    height: 5,
-    borderRadius: 3,
-    backgroundColor: COLORS.borderStrong,
-    alignSelf: 'center',
-    marginBottom: 10,
-  },
-  headerRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingBottom: 10,
-    gap: 10,
-  },
-  headerTitleCol: {
-    flex: 1,
-    gap: 3,
-  },
-  badgeRow: {
+  liveRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 2,
+    gap: 8,
   },
-  aiBadge: {
+  liveDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: COLORS.danger,
+  },
+  liveStatusText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
+  },
+  errorText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.danger,
+  },
+  turnStrip: {
+    gap: 6,
+  },
+  replyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  replyText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: COLORS.text,
+    lineHeight: 17,
+  },
+  speakBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  actionChipsRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  confirmRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  confirmBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: COLORS.primarySoft,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+    backgroundColor: COLORS.primaryDark,
     borderRadius: 999,
+    paddingHorizontal: 13,
+    paddingVertical: 6,
   },
-  aiBadgeText: {
-    fontSize: 11.5,
+  confirmBtnText: {
+    fontSize: 12,
     fontWeight: '800',
-    color: COLORS.primaryDark,
+    color: COLORS.white,
   },
-  title: {
-    fontSize: 20,
-    fontWeight: '900',
-    color: COLORS.text,
-    letterSpacing: -0.3,
-  },
-  subtitle: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: COLORS.textMuted,
-    lineHeight: 18,
-  },
-  closeBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: COLORS.surface,
+  cancelBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: COLORS.white,
     borderWidth: 1,
     borderColor: COLORS.border,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  cancelBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+  },
+  actionPill: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    gap: 4,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
   },
-  scroll: {
-    flexGrow: 0,
+  actionPillText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
   },
-  scrollContent: {
-    paddingHorizontal: 18,
-    paddingBottom: 14,
-    gap: 12,
+  quickRow: {
+    flexDirection: 'row',
+    gap: 6,
   },
-  micZone: {
+  quickChip: {
+    backgroundColor: COLORS.surfaceWarm,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  quickChipText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
+  },
+  controlBar: {
+    flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: COLORS.surface,
-    borderRadius: 22,
-    paddingVertical: 16,
-    paddingHorizontal: 14,
-    gap: 10,
-    ...cardShadow,
+    gap: 8,
   },
   micWrap: {
-    width: 88,
-    height: 88,
+    width: 42,
+    height: 42,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  micRing: {
+  micPulse: {
     position: 'absolute',
-    width: 84,
-    height: 84,
-    borderRadius: 42,
-    backgroundColor: COLORS.primarySoft,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: 'rgba(22, 101, 52, 0.14)',
   },
-  micRingActive: {
-    backgroundColor: '#C4DFBF',
+  micPulseActive: {
+    backgroundColor: 'rgba(220, 38, 38, 0.2)',
   },
   micBtn: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     backgroundColor: COLORS.primaryDark,
     alignItems: 'center',
     justifyContent: 'center',
   },
   micBtnListening: {
-    backgroundColor: '#C53B24',
+    backgroundColor: COLORS.danger,
   },
-  micStatus: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: COLORS.primaryDark,
-    textAlign: 'center',
-  },
-  liveBox: {
-    width: '100%',
-    backgroundColor: COLORS.primaryTint,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    gap: 2,
-  },
-  liveLabel: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: COLORS.textMuted,
-  },
-  liveText: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: COLORS.text,
-  },
-  errorText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: COLORS.peachText,
-    textAlign: 'center',
-    lineHeight: 18,
-  },
-  emptyCard: {
-    backgroundColor: COLORS.primarySoft,
-    borderRadius: 18,
-    padding: 14,
-    gap: 4,
-  },
-  emptyTitle: {
-    fontSize: 14.5,
-    fontWeight: '800',
-    color: COLORS.primaryDark,
-  },
-  emptySub: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-    lineHeight: 18,
-  },
-  turnCard: {
-    gap: 8,
-  },
-  userBubble: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 16,
-    padding: 12,
+  input: {
+    flex: 1,
+    height: 38,
+    borderRadius: 19,
     borderWidth: 1,
     borderColor: COLORS.border,
-    gap: 2,
-  },
-  bubbleMeta: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: COLORS.textMuted,
-  },
-  userText: {
-    fontSize: 14.5,
-    fontWeight: '800',
-    color: COLORS.text,
-  },
-  replyBubble: {
-    backgroundColor: COLORS.primarySoft,
-    borderRadius: 18,
-    padding: 13,
-    gap: 8,
-  },
-  replyHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  replyMeta: {
-    fontSize: 11.5,
-    fontWeight: '800',
-    color: COLORS.primaryDark,
-  },
-  replyText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: COLORS.text,
-    lineHeight: 20,
-  },
-  actionsBox: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 12,
-    padding: 10,
-    gap: 6,
-  },
-  actionsHeading: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: COLORS.textMuted,
-  },
-  actionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-  },
-  actionLabel: {
-    flex: 1,
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: COLORS.primaryDark,
-  },
-  quickSection: {
-    gap: 8,
-  },
-  quickTitle: {
-    fontSize: 12.5,
-    fontWeight: '800',
-    color: COLORS.textSecondary,
-  },
-  chipGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  quickChip: {
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.primaryBorder,
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-  },
-  quickChipText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: COLORS.primaryDark,
-  },
-  inputBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.border,
-  },
-  textInput: {
-    flex: 1,
-    height: 44,
-    backgroundColor: COLORS.surface,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: COLORS.border,
+    backgroundColor: COLORS.bg,
     paddingHorizontal: 13,
-    fontSize: 14,
+    fontSize: 12.5,
     fontWeight: '600',
     color: COLORS.text,
   },
-  sendBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
+  iconActionBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     backgroundColor: COLORS.primaryDark,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  sendBtnDisabled: {
-    opacity: 0.45,
+  iconMutedBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: COLORS.surfaceMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconMutedBtnActive: {
+    borderWidth: 1,
+    borderColor: COLORS.primaryDark,
+  },
+  closeBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: COLORS.surfaceMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

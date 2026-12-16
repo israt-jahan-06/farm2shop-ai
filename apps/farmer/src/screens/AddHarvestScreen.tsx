@@ -21,7 +21,9 @@ import {
   startListening,
   stopListening,
 } from '@krishi/shared';
+import { ProductCameraCapture } from '../components/ProductCameraCapture';
 import { ScreenHeader } from '../components/ScreenHeader';
+import { SellCropDraft } from '../agent/types';
 import {
   FARMER_COPY,
   formatFarmerNumber,
@@ -31,6 +33,12 @@ import {
 type AddHarvestScreenProps = {
   lang: Language;
   isSpeaking: boolean;
+  agentDraft?: SellCropDraft | null;
+  cameraOpen?: boolean;
+  cameraCaptureSignal?: number;
+  onCameraCaptured?: (photoUri: string) => void;
+  onCameraSkipped?: () => void;
+  onCameraClose?: () => void;
   onChangeLang: (lang: Language) => void;
   onBack: () => void;
   onSpeak: (text: string) => void;
@@ -56,6 +64,12 @@ function toAsciiDigits(text: string): string {
 export function AddHarvestScreen({
   lang,
   isSpeaking,
+  agentDraft = null,
+  cameraOpen = false,
+  cameraCaptureSignal = 0,
+  onCameraCaptured,
+  onCameraSkipped,
+  onCameraClose,
   onChangeLang,
   onBack,
   onSpeak,
@@ -65,7 +79,9 @@ export function AddHarvestScreen({
   const [cropName, setCropName] = useState('');
   const [kgText, setKgText] = useState('');
   const [priceText, setPriceText] = useState('');
-  const [hasPhoto, setHasPhoto] = useState(false);
+  const [capturedPhotoUri, setCapturedPhotoUri] = useState<string | null>(null);
+  const [manualCameraOpen, setManualCameraOpen] = useState(false);
+  const [photoSkipped, setPhotoSkipped] = useState(false);
   const [harvestSchedule, setHarvestSchedule] = useState<ScheduleSelection>(() =>
     getDefaultScheduleSelection(0)
   );
@@ -74,8 +90,22 @@ export function AddHarvestScreen({
   const [sttError, setSttError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const effectiveProductId = productId ?? agentDraft?.productId ?? null;
+  const effectiveCropName =
+    cropName ||
+    (lang === 'bn' ? agentDraft?.cropNameBn : agentDraft?.cropName) ||
+    agentDraft?.cropName ||
+    '';
+  const effectiveKgText = kgText || (agentDraft?.kg ? String(agentDraft.kg) : '');
+  const effectivePriceText =
+    priceText || (agentDraft?.pricePerKg ? String(agentDraft.pricePerKg) : '');
+  const effectivePhotoUri = capturedPhotoUri || agentDraft?.photoUri || null;
+  const effectiveHasPhoto = Boolean(effectivePhotoUri || agentDraft?.hasPhoto);
+  const isCameraVisible = Boolean(cameraOpen || manualCameraOpen);
+
   const copy = FARMER_COPY[lang].addHarvest;
-  const selectedPreset = CROP_OPTIONS.find((c) => c.id === productId) ?? null;
+  const selectedPreset =
+    CROP_OPTIONS.find((c) => c.id === effectiveProductId) ?? null;
 
   useEffect(() => {
     return () => {
@@ -154,15 +184,20 @@ export function AddHarvestScreen({
     });
   };
 
-  const handleTogglePhoto = () => {
-    setHasPhoto(true);
-    onSpeak(copy.photoAddedSpeech);
+  const handleOpenCamera = () => {
+    setFormError(null);
+    setManualCameraOpen(true);
+    onSpeak(
+      lang === 'bn'
+        ? 'ক্যামেরা খোলা হয়েছে। অনুগ্রহ করে ফসলের একটি ছবি তুলুন।'
+        : 'Camera opened. Please capture a photo of your crop.'
+    );
   };
 
   const handleConfirm = () => {
-    const trimmedCrop = cropName.trim();
-    const kgNum = Number(toAsciiDigits(kgText).replace(/[^\d.]/g, ''));
-    const priceNum = Number(toAsciiDigits(priceText).replace(/[^\d.]/g, ''));
+    const trimmedCrop = effectiveCropName.trim();
+    const kgNum = Number(toAsciiDigits(effectiveKgText).replace(/[^\d.]/g, ''));
+    const priceNum = Number(toAsciiDigits(effectivePriceText).replace(/[^\d.]/g, ''));
 
     if (!trimmedCrop || !Number.isFinite(kgNum) || kgNum <= 0 || !Number.isFinite(priceNum) || priceNum <= 0) {
       setFormError(
@@ -173,8 +208,19 @@ export function AddHarvestScreen({
       return;
     }
 
+    if (!effectiveHasPhoto && !photoSkipped) {
+      setFormError(null);
+      setManualCameraOpen(true);
+      onSpeak(
+        lang === 'bn'
+          ? 'ফসল যোগ করার আগে ক্যামেরা দিয়ে একটি ছবি তুলুন অথবা বাদ দিন।'
+          : 'Please capture a product photo with the camera before adding, or skip.'
+      );
+      return;
+    }
+
     setFormError(null);
-    const resolvedId: ProductId = productId ?? 'tomato';
+    const resolvedId: ProductId = effectiveProductId ?? 'tomato';
     const cropEn = selectedPreset ? selectedPreset.name : trimmedCrop;
     const cropBn = selectedPreset ? selectedPreset.nameBn : trimmedCrop;
 
@@ -187,7 +233,8 @@ export function AddHarvestScreen({
       pricePerKg: Math.round(priceNum),
       quote: `${Math.round(kgNum)} kg ${cropEn} • ${harvestSchedule.en}`,
       quoteBn: `${formatFarmerNumber(Math.round(kgNum), 'bn')} কেজি ${cropBn} • ${harvestSchedule.bn}`,
-      hasPhoto,
+      hasPhoto: effectiveHasPhoto,
+      photoUri: effectivePhotoUri ?? undefined,
       listedAt: new Date().toISOString(),
     });
   };
@@ -243,7 +290,7 @@ export function AddHarvestScreen({
         {/* Quick Crop Chips (none preselected) */}
         <View style={styles.cropRow}>
           {CROP_OPTIONS.map((crop) => {
-            const active = crop.id === productId;
+            const active = crop.id === effectiveProductId;
             return (
               <TouchableOpacity
                 key={crop.id}
@@ -261,27 +308,58 @@ export function AddHarvestScreen({
           })}
         </View>
 
+        <ProductCameraCapture
+          visible={isCameraVisible}
+          lang={lang}
+          captureSignal={cameraCaptureSignal}
+          onCaptured={(uri) => {
+            setCapturedPhotoUri(uri);
+            setManualCameraOpen(false);
+            setPhotoSkipped(false);
+            if (cameraOpen && onCameraCaptured) {
+              onCameraCaptured(uri);
+            } else {
+              onSpeak(copy.photoAddedSpeech);
+            }
+          }}
+          onSkip={() => {
+            setManualCameraOpen(false);
+            setPhotoSkipped(true);
+            if (cameraOpen && onCameraSkipped) {
+              onCameraSkipped();
+            }
+          }}
+          onClose={() => {
+            setManualCameraOpen(false);
+            onCameraClose?.();
+          }}
+        />
+
         <View style={styles.previewCard}>
-          {productId ? (
+          {effectiveProductId || effectivePhotoUri ? (
             <View style={styles.imageFrame}>
               <Image
-                source={PRODUCT_IMAGES[productId]}
+                source={
+                  effectivePhotoUri
+                    ? { uri: effectivePhotoUri }
+                    : PRODUCT_IMAGES[effectiveProductId ?? 'tomato']
+                }
                 style={styles.cropImage}
                 resizeMode="cover"
               />
 
               <TouchableOpacity
                 activeOpacity={0.84}
-                style={[styles.photoBtn, hasPhoto && styles.photoBtnDone]}
-                onPress={handleTogglePhoto}
+                style={[styles.photoBtn, effectiveHasPhoto && styles.photoBtnDone]}
+                onPress={handleOpenCamera}
               >
-                {hasPhoto ? (
+                {effectiveHasPhoto ? (
                   <Check color={COLORS.primaryDark} size={16} strokeWidth={2.5} />
                 ) : (
                   <Camera color={COLORS.primaryDark} size={16} strokeWidth={2.2} />
                 )}
                 <Text style={styles.photoBtnText}>
-                  {hasPhoto ? copy.photoAdded : copy.addPhoto}
+                  {effectiveHasPhoto ? copy.photoAdded : copy.addPhoto}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -293,7 +371,7 @@ export function AddHarvestScreen({
             </Text>
             <TextInput
               style={styles.input}
-              value={cropName}
+              value={effectiveCropName}
               onChangeText={(val) => {
                 setCropName(val);
                 setFormError(null);
@@ -310,7 +388,7 @@ export function AddHarvestScreen({
               </Text>
               <TextInput
                 style={styles.input}
-                value={kgText}
+                value={effectiveKgText}
                 onChangeText={(val) => {
                   setKgText(val);
                   setFormError(null);
@@ -327,7 +405,7 @@ export function AddHarvestScreen({
               </Text>
               <TextInput
                 style={styles.input}
-                value={priceText}
+                value={effectivePriceText}
                 onChangeText={(val) => {
                   setPriceText(val);
                   setFormError(null);
@@ -339,19 +417,19 @@ export function AddHarvestScreen({
             </View>
           </View>
 
-          {!productId ? (
+          {!effectiveProductId && !effectivePhotoUri ? (
             <TouchableOpacity
               activeOpacity={0.84}
-              style={[styles.photoInlineBtn, hasPhoto && styles.photoBtnDone]}
-              onPress={handleTogglePhoto}
+              style={[styles.photoInlineBtn, effectiveHasPhoto && styles.photoBtnDone]}
+              onPress={handleOpenCamera}
             >
-              {hasPhoto ? (
+              {effectiveHasPhoto ? (
                 <Check color={COLORS.primaryDark} size={16} strokeWidth={2.5} />
               ) : (
                 <Camera color={COLORS.primaryDark} size={16} strokeWidth={2.2} />
               )}
               <Text style={styles.photoBtnText}>
-                {hasPhoto ? copy.photoAdded : copy.addPhoto}
+                {effectiveHasPhoto ? copy.photoAdded : copy.addPhoto}
               </Text>
             </TouchableOpacity>
           ) : null}

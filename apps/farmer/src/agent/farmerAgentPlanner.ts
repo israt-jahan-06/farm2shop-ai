@@ -1,10 +1,12 @@
 import {
+  BUYER_PRODUCE_CATALOG,
   FARM_PRODUCTS,
+  formatScheduleFromDate,
   Language,
+  Order,
   ProductId,
 } from '@krishi/shared';
 import {
-  FARMER_COPY,
   FarmerView,
   formatFarmerCurrency,
   formatFarmerNumber,
@@ -15,6 +17,8 @@ import {
   FarmerAgentAction,
   FarmerAppSnapshot,
   MoneyTab,
+  PendingFollowUp,
+  SellCropDraft,
 } from './types';
 
 declare const process: {
@@ -34,26 +38,148 @@ const BN_DIGIT_MAP: Record<string, string> = {
   '৯': '9',
 };
 
+const MUTATING_ACTION_TYPES = new Set<FarmerAgentAction['type']>([
+  'list_harvest',
+  'remove_last_harvest',
+  'accept_featured_order',
+  'decline_featured_order',
+  'undo_featured_order',
+  'update_order_status',
+  'mark_order_prepared',
+  'complete_handover',
+  'rate_rider',
+  'submit_dispute',
+  'sign_out',
+]);
+
+export function isMutatingAction(action: FarmerAgentAction): boolean {
+  return MUTATING_ACTION_TYPES.has(action.type);
+}
+
 function normalizeDigits(text: string): string {
   return text.replace(/[০-৯]/g, (ch) => BN_DIGIT_MAP[ch] ?? ch);
 }
 
 function getProductInfo(productId: ProductId) {
-  return (
-    FARM_PRODUCTS.find((p) => p.id === productId) ?? FARM_PRODUCTS[0]
-  );
+  return FARM_PRODUCTS.find((p) => p.id === productId) ?? FARM_PRODUCTS[0];
 }
 
-function detectCrop(text: string): ProductId | undefined {
-  const lower = text.toLowerCase();
-  if (/(tomato|টমেটো|টমাটো|tomat)/i.test(lower)) return 'tomato';
-  if (/(potato|আলু|\balu\b|aaloo)/i.test(lower)) return 'potato';
-  if (/(onion|পেঁয়াজ|পেয়াজ|পেয়াজ|peyaj|piyaj|piaj)/i.test(lower)) return 'onion';
-  if (/(eggplant|brinjal|বেগুন|begun)/i.test(lower)) return 'eggplant';
+export type DetectedProduce = {
+  productId: ProductId;
+  name: string;
+  nameBn: string;
+  defaultPrice: number;
+};
+
+const PRODUCE_ALIASES: Record<string, RegExp> = {
+  tomato: /(tomato|টমেটো|টমাটো|tomat)/i,
+  potato: /(potato|আলু|\balu\b|aaloo)/i,
+  onion: /(onion|পেঁয়াজ|পেয়াজ|পেয়াজ|peyaj|piyaj|piaj)/i,
+  eggplant: /(eggplant|brinjal|বেগুন|begun)/i,
+  green_chili: /(green\s*chili|chili|chilli|কাঁচামরিচ|কাঁচা\s*মরিচ|মরিচ|morich)/i,
+  garlic: /(garlic|রসুন|roshun|rasun)/i,
+  ginger: /(ginger|আদা|\bada\b)/i,
+  cucumber: /(cucumber|শসা|shosha|sasha)/i,
+  carrot: /(carrot|গাজর|gajor)/i,
+  cauliflower: /(cauliflower|ফুলকপি|fulkopi)/i,
+  cabbage: /(cabbage|বাঁধাকপি|বাধাকপি|badhakopi)/i,
+  pumpkin: /(pumpkin|মিষ্টিকুমড়া|মিষ্টি\s*কুমড়া|কুমড়া|kumra)/i,
+  okra: /(okra|lady\s*finger|ঢেঁড়স|ঢেড়স|dherosh)/i,
+  bitter_gourd: /(bitter\s*gourd|করলা|উচ্ছে|korola)/i,
+  pointed_gourd: /(pointed\s*gourd|পটল|potol)/i,
+  bottle_gourd: /(bottle\s*gourd|gourd|লাউ|\blau\b)/i,
+  coriander: /(coriander|cilantro|ধনেপাতা|ধনে\s*পাতা|dhonepata)/i,
+  red_spinach: /(red\s*spinach|spinach|লাল\s*শাক|শাক|lal\s*shak)/i,
+};
+
+function detectProduce(text: string): DetectedProduce | undefined {
+  for (const item of BUYER_PRODUCE_CATALOG) {
+    const alias = PRODUCE_ALIASES[item.key];
+    if (
+      alias?.test(text) ||
+      text.toLowerCase().includes(item.name.toLowerCase()) ||
+      text.includes(item.nameBn)
+    ) {
+      return {
+        productId: item.productId,
+        name: item.name,
+        nameBn: item.nameBn,
+        defaultPrice: getProductInfo(item.productId).pricePerKg,
+      };
+    }
+  }
   return undefined;
 }
 
-function parseHarvestNumbers(text: string): { kg?: number; pricePerKg?: number } {
+function extractCustomCropName(text: string): string | undefined {
+  const cleaned = normalizeDigits(text)
+    .replace(/\d+(?:\.\d+)?/g, ' ')
+    .replace(
+      /\b(kg|kilo|kilogram|mon|maund|tk|taka|per|at|for|sell|list|add|post|have|i|crop|harvest|today|tomorrow|morning|afternoon|evening|night|please|my)\b/gi,
+      ' '
+    )
+    .replace(
+      /(কেজি|মণ|মন|টাকা|দরে|দাম|রেট|প্রতি|বিক্রি|লিস্ট|যোগ|করো|করুন|করতে|চাই|আছে|আমার|আজ|আগামীকাল|কাল|সকাল|দুপুর|বিকাল|সন্ধ্যা|ফসল|নতুন|তালিকা|দিতে)/g,
+      ' '
+    )
+    .replace(/[@৳/.,!?'"“”]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (cleaned.length >= 2 && cleaned.length <= 28) {
+    return cleaned;
+  }
+  return undefined;
+}
+
+function parseVoiceSchedule(text: string): {
+  scheduleEn: string;
+  scheduleBn: string;
+} | null {
+  const lower = normalizeDigits(text).toLowerCase();
+  const hasToday = /(today|আজ|আজকে)/i.test(lower);
+  const hasTomorrow = /(tomorrow|আগামীকাল|কাল\b|কালকে)/i.test(lower);
+  const hasMorning = /(morning|সকাল)/i.test(lower);
+  const hasNoon = /(noon|afternoon|দুপুর)/i.test(lower);
+  const hasLateAfternoon = /(বিকাল|বিকেল|evening)/i.test(lower);
+  const hasEvening = /(সন্ধ্যা|রাতে|night)/i.test(lower);
+
+  if (
+    !hasToday &&
+    !hasTomorrow &&
+    !hasMorning &&
+    !hasNoon &&
+    !hasLateAfternoon &&
+    !hasEvening
+  ) {
+    return null;
+  }
+
+  const dayOffset = hasTomorrow ? 1 : 0;
+  const targetDate = new Date();
+  targetDate.setDate(targetDate.getDate() + dayOffset);
+
+  let timeEn = '8:00 - 9:00 AM';
+  let timeBn = 'সকাল ৮:০০-৯:০০';
+  if (hasNoon) {
+    timeEn = '2:00 - 3:00 PM';
+    timeBn = 'দুপুর ২:০০-৩:০০';
+  } else if (hasLateAfternoon) {
+    timeEn = '5:00 - 6:00 PM';
+    timeBn = 'বিকাল ৫:০০-৬:০০';
+  } else if (hasEvening) {
+    timeEn = '7:00 - 8:00 PM';
+    timeBn = 'সন্ধ্যা ৭:০০-৮:০০';
+  }
+
+  const formatted = formatScheduleFromDate(targetDate, timeEn, timeBn, dayOffset);
+  return { scheduleEn: formatted.en, scheduleBn: formatted.bn };
+}
+
+function parseHarvestNumbers(
+  text: string,
+  bareRole?: 'kg' | 'price'
+): { kg?: number; pricePerKg?: number } {
   const normalized = normalizeDigits(text).toLowerCase();
   let kg: number | undefined;
   let pricePerKg: number | undefined;
@@ -68,28 +194,67 @@ function parseHarvestNumbers(text: string): { kg?: number; pricePerKg?: number }
     kg = Math.round(Number(kgMatch[1]));
   }
 
-  const priceMatch = normalized.match(
-    /(?:@|at|for|দরে|দাম|রেট|rate)?\s*(?:৳|tk|taka|টাকা)?\s*(\d+)\s*(?:৳|tk|taka|টাকা|per\s*kg|\/\s*kg|দরে)/i
+  const priceUnitMatch = normalized.match(
+    /(?:৳|tk|taka|টাকা)\s*(\d+)|(\d+)\s*(?:৳|tk|taka|টাকা|per\s*kg|\/\s*kg|দরে|দামে)/i
   );
-  if (priceMatch) {
-    const parsedPrice = Math.round(Number(priceMatch[1]));
-    if (parsedPrice > 0 && parsedPrice !== kg) {
-      pricePerKg = parsedPrice;
+  if (priceUnitMatch) {
+    const raw = Number(priceUnitMatch[1] ?? priceUnitMatch[2]);
+    if (raw > 0 && raw !== kg) {
+      pricePerKg = Math.round(raw);
     }
-  }
-
-  // If no explicit unit found for kg, use the first standalone number
-  if (kg === undefined) {
-    const numMatch = normalized.match(/\b(\d+)\b/);
-    if (numMatch) {
-      const val = Number(numMatch[1]);
-      if (val > 0 && val <= 10000 && val !== pricePerKg) {
-        kg = val;
+  } else {
+    const keywordPriceMatch = normalized.match(
+      /(?:দাম|রেট|দর|price|rate)\s*(?:হলো|হবে|is|=|:)?\s*(\d+)/i
+    );
+    if (keywordPriceMatch) {
+      const raw = Number(keywordPriceMatch[1]);
+      if (raw > 0 && raw !== kg) {
+        pricePerKg = Math.round(raw);
       }
     }
   }
 
+  if (kg === undefined && pricePerKg === undefined) {
+    const allNums = [...normalized.matchAll(/\b(\d+)\b/g)]
+      .map((m) => Number(m[1]))
+      .filter((n) => n > 0 && n <= 10000);
+    if (allNums.length === 1) {
+      if (bareRole === 'price') {
+        pricePerKg = allNums[0];
+      } else {
+        kg = allNums[0];
+      }
+    } else if (allNums.length >= 2) {
+      kg = allNums[0];
+      pricePerKg = allNums[1];
+    }
+  }
+
   return { kg, pricePerKg };
+}
+
+function isAffirmative(text: string): boolean {
+  const normalized = normalizeDigits(text).trim().toLowerCase();
+  if (!normalized) return false;
+  if (/(^|\s)(না|নাহ|বাতিল|থাক|no|nope|cancel|don't|do not)(\s|$)/i.test(normalized)) {
+    return false;
+  }
+  return (
+    /^(হ্যাঁ|হ্যা|হাঁ|জি|জ্বি|ঠিক আছে|ওকে|কনফার্ম|নিশ্চিত|করো|করুন|হবে|অবশ্যই|দিন|দাও|যোগ করো|গ্রহণ করো|yes|yeah|yep|yup|confirm|confirmed|ok|okay|sure|proceed|do it|go ahead|add it|list it|accept it|sounds good)\b/i.test(
+      normalized
+    ) ||
+    /(নিশ্চিত করো|কনফার্ম করো|confirm করো|হ্যাঁ করো|yes please|yes confirm)/i.test(
+      normalized
+    )
+  );
+}
+
+function isNegativeOrCancel(text: string): boolean {
+  const normalized = normalizeDigits(text).trim().toLowerCase();
+  if (!normalized) return false;
+  return /^(না|নাহ|না থাক|থাক|বাতিল|ক্যানসেল|দরকার নেই|বাদ|বাদ দাও|no|nope|cancel|stop|never\s*mind|abort)\b/i.test(
+    normalized
+  );
 }
 
 export function describeAction(
@@ -107,10 +272,10 @@ export function describeAction(
       };
       if (action.view === 'orders' && action.ordersTab) {
         const subNames: Record<OrdersSubTab, { bn: string; en: string }> = {
-          new: { bn: 'নতুন অর্ডার ট্যাব খোলা হয়েছে', en: 'Opened New Order tab' },
-          prepare: { bn: 'প্রস্তুতি ট্যাব খোলা হয়েছে', en: 'Opened Prepare tab' },
-          handover: { bn: 'হস্তান্তর ট্যাব খোলা হয়েছে', en: 'Opened Handover tab' },
-          all: { bn: 'সব অর্ডার তালিকা খোলা হয়েছে', en: 'Opened All Orders tab' },
+          new: { bn: 'নতুন অর্ডার ট্যাব', en: 'New Order tab' },
+          prepare: { bn: 'প্রস্তুতি ট্যাব', en: 'Prepare tab' },
+          handover: { bn: 'হস্তান্তর ট্যাব', en: 'Handover tab' },
+          all: { bn: 'সব অর্ডার তালিকা', en: 'All Orders tab' },
         };
         return subNames[action.ordersTab][lang];
       }
@@ -118,32 +283,31 @@ export function describeAction(
     }
     case 'list_harvest': {
       const prod = getProductInfo(action.productId);
-      const crop = lang === 'bn' ? prod.nameBn : prod.name;
+      const crop =
+        lang === 'bn'
+          ? action.cropNameBn || action.cropName || prod.nameBn
+          : action.cropName || prod.name;
       const kg = formatFarmerNumber(action.kg, lang);
       const rate = formatFarmerCurrency(
         action.pricePerKg ?? prod.pricePerKg,
         lang
       );
       return lang === 'bn'
-        ? `${kg} কেজি ${crop} (${rate}/কেজি) তালিকাভুক্ত করা হয়েছে`
-        : `Listed ${kg} kg ${crop} at ${rate}/kg`;
+        ? `${kg} কেজি ${crop} (${rate}/কেজি) তালিকাভুক্ত`
+        : `Listed ${kg} kg ${crop} (${rate}/kg)`;
     }
     case 'remove_last_harvest':
       return lang === 'bn'
         ? 'সর্বশেষ তালিকাভুক্ত ফসল মুছে ফেলা হয়েছে'
         : 'Removed latest harvest listing';
     case 'accept_featured_order':
-      return lang === 'bn'
-        ? 'নতুন টমেটো অর্ডার (৮০ কেজি) গ্রহণ করা হয়েছে'
-        : 'Accepted featured tomato order (80 kg)';
+      return lang === 'bn' ? 'নতুন অর্ডার গ্রহণ করা হয়েছে' : 'Accepted pending order';
     case 'decline_featured_order':
-      return lang === 'bn'
-        ? 'নতুন টমেটো অর্ডার বাতিল করা হয়েছে'
-        : 'Declined featured tomato order';
+      return lang === 'bn' ? 'নতুন অর্ডার বাতিল করা হয়েছে' : 'Declined pending order';
     case 'undo_featured_order':
       return lang === 'bn'
-        ? 'নতুন অর্ডার পুনরায় পেন্ডিং করা হয়েছে'
-        : 'Restored featured order to pending';
+        ? 'অর্ডার পুনরায় পেন্ডিং করা হয়েছে'
+        : 'Restored order to pending';
     case 'update_order_status': {
       const statusBn =
         action.status === 'accepted'
@@ -159,31 +323,31 @@ export function describeAction(
             : 'Restored';
       if (action.all) {
         return lang === 'bn'
-          ? `সব অর্ডার ${statusBn} করা হয়েছে`
+          ? `সব অর্ডার ${statusBn}`
           : `${statusEn} all orders`;
       }
       if (action.crop) {
         const prod = getProductInfo(action.crop);
         return lang === 'bn'
-          ? `${prod.nameBn} অর্ডার ${statusBn} করা হয়েছে`
+          ? `${prod.nameBn} অর্ডার ${statusBn}`
           : `${statusEn} ${prod.name} order`;
       }
-      return lang === 'bn'
-        ? `অর্ডার ${statusBn} করা হয়েছে`
-        : `${statusEn} order`;
+      return lang === 'bn' ? `অর্ডার ${statusBn}` : `${statusEn} order`;
     }
     case 'mark_order_prepared':
       return lang === 'bn'
-        ? 'ক্রেট পিকআপের জন্য প্রস্তুত হিসেবে চিহ্নিত করা হয়েছে'
+        ? 'ক্রেট পিকআপের জন্য প্রস্তুত'
         : 'Marked crates ready for pickup';
     case 'complete_handover':
       return lang === 'bn'
-        ? 'ড্রাইভারের কাছে হস্তান্তর সম্পন্ন করা হয়েছে'
-        : 'Confirmed tracked handover to driver';
-    case 'call_driver':
+        ? 'QR ও হস্তান্তর সম্পন্ন'
+        : 'Confirmed QR & driver handover';
+    case 'rate_rider':
       return lang === 'bn'
-        ? 'পিকআপ ড্রাইভারকে কল করা হচ্ছে'
-        : 'Calling pickup driver';
+        ? `চালককে ${formatFarmerNumber(action.rating, 'bn')} স্টার রেটিং দেওয়া হয়েছে`
+        : `Rated driver ${action.rating} stars`;
+    case 'call_driver':
+      return lang === 'bn' ? 'ড্রাইভারকে কল করা হচ্ছে' : 'Calling pickup driver';
     case 'read_market_rates':
       return lang === 'bn'
         ? 'আজকের বাজার দর পড়ে শোনানো হয়েছে'
@@ -191,32 +355,251 @@ export function describeAction(
     case 'show_money':
       return action.tab === 'week'
         ? lang === 'bn'
-          ? 'সাপ্তাহিক আয় ও লাভ দেখানো হয়েছে'
-          : 'Opened weekly earnings summary'
+          ? 'সাপ্তাহিক আয় ও লাভ'
+          : 'Weekly earnings summary'
         : lang === 'bn'
-          ? 'অর্ডার পেমেন্টের হিসাব দেখানো হয়েছে'
-          : 'Opened order payment breakdown';
+          ? 'অর্ডার পেমেন্টের হিসাব'
+          : 'Order payment breakdown';
     case 'submit_dispute':
       return lang === 'bn'
-        ? 'টাকা কর্তনের অভিযোগ জমা দেওয়া হয়েছে'
+        ? 'টাকা কর্তনের অভিযোগ জমা'
         : 'Submitted payment deduction dispute';
     case 'call_support':
-      return lang === 'bn'
-        ? 'অঙ্কুর হেল্পলাইনে কল করা হচ্ছে'
-        : 'Calling Ankur support helpline';
+      return lang === 'bn' ? 'হেল্পলাইনে কল করা হচ্ছে' : 'Calling support helpline';
     case 'change_language':
-      return action.lang === 'bn'
-        ? 'ভাষা বাংলায় পরিবর্তন করা হয়েছে'
-        : 'Switched app language to English';
+      return action.lang === 'bn' ? 'বাংলা চালু করা হয়েছে' : 'Switched to English';
     case 'read_summary':
-      return lang === 'bn'
-        ? 'আজকের কাজের সারসংক্ষেপ পড়ে শোনানো হয়েছে'
-        : 'Read daily status summary';
+      return lang === 'bn' ? 'আজকের কাজের সারসংক্ষেপ' : 'Daily status summary';
     case 'sign_out':
-      return lang === 'bn'
-        ? 'অ্যাকাউন্ট থেকে সাইন আউট করা হয়েছে'
-        : 'Signed out of account';
+      return lang === 'bn' ? 'সাইন আউট করা হয়েছে' : 'Signed out';
   }
+}
+
+export function buildExecutedReply(
+  actions: FarmerAgentAction[],
+  lang: Language
+): string {
+  const labels = actions
+    .filter((a) => a.type !== 'navigate')
+    .map((a) => describeAction(a, lang));
+  if (labels.length === 0) {
+    return lang === 'bn' ? 'কাজটি সম্পন্ন হয়েছে।' : 'Done.';
+  }
+  return lang === 'bn'
+    ? `হয়ে গেছে! ${labels.join(' এবং ')}।`
+    : `Done! ${labels.join(' and ')}.`;
+}
+
+function getSellMissing(draft: SellCropDraft): ('crop' | 'kg' | 'price')[] {
+  const missing: ('crop' | 'kg' | 'price')[] = [];
+  if (!draft.cropName && !draft.productId) missing.push('crop');
+  if (!draft.kg || draft.kg <= 0) missing.push('kg');
+  if (!draft.pricePerKg || draft.pricePerKg <= 0) missing.push('price');
+  return missing;
+}
+
+function buildSellFollowUpPrompt(
+  draft: SellCropDraft,
+  missing: ('crop' | 'kg' | 'price')[],
+  lang: Language
+): string {
+  const cropLabel =
+    lang === 'bn' ? draft.cropNameBn || draft.cropName : draft.cropName;
+  const capturedParts: string[] = [];
+  if (cropLabel) capturedParts.push(cropLabel);
+  if (draft.kg) {
+    capturedParts.push(
+      lang === 'bn' ? `${formatFarmerNumber(draft.kg, 'bn')} কেজি` : `${draft.kg} kg`
+    );
+  }
+  if (draft.pricePerKg) {
+    capturedParts.push(
+      lang === 'bn'
+        ? `${formatFarmerCurrency(draft.pricePerKg, 'bn')}/কেজি`
+        : `${formatFarmerCurrency(draft.pricePerKg, 'en')}/kg`
+    );
+  }
+
+  const ack =
+    capturedParts.length > 0
+      ? lang === 'bn'
+        ? `${capturedParts.join(', ')} পেয়েছি। `
+        : `Got ${capturedParts.join(', ')}. `
+      : '';
+
+  if (lang === 'bn') {
+    const needMap: Record<'crop' | 'kg' | 'price', string> = {
+      crop: 'কোন ফসল',
+      kg: 'কত কেজি',
+      price: 'কেজি প্রতি কত টাকা দাম',
+    };
+    const needText = missing.map((m) => needMap[m]).join(', ');
+    return `${ack}দয়া করে বলুন: ${needText}?`;
+  }
+
+  const needMapEn: Record<'crop' | 'kg' | 'price', string> = {
+    crop: 'which crop',
+    kg: 'how many kg',
+    price: 'price per kg in taka',
+  };
+  const needTextEn = missing.map((m) => needMapEn[m]).join(', ');
+  return `${ack}Please tell me: ${needTextEn}?`;
+}
+
+function formatOrderSummaryLine(order: Order, lang: Language): string {
+  const crop = lang === 'bn' ? order.cropBn : order.crop;
+  const shop = lang === 'bn' ? order.shopBn : order.shop;
+  const kg = formatFarmerNumber(order.kg, lang);
+  const payout = formatFarmerCurrency(order.payout, lang);
+  return lang === 'bn'
+    ? `${kg} কেজি ${crop} (${shop}, আপনি পাবেন ${payout})`
+    : `${kg} kg ${crop} for ${shop} (payout ${payout})`;
+}
+
+export function buildConfirmationSummary(
+  actions: FarmerAgentAction[],
+  snapshot: FarmerAppSnapshot
+): string {
+  const lang = snapshot.lang;
+  const mutating = actions.filter(isMutatingAction);
+  if (mutating.length === 0) return '';
+
+  // Single crop sale confirmation
+  const listAction = mutating.find(
+    (a): a is Extract<FarmerAgentAction, { type: 'list_harvest' }> =>
+      a.type === 'list_harvest'
+  );
+  if (listAction && mutating.length === 1) {
+    const prod = getProductInfo(listAction.productId);
+    const crop =
+      lang === 'bn'
+        ? listAction.cropNameBn || listAction.cropName || prod.nameBn
+        : listAction.cropName || prod.name;
+    const rate = listAction.pricePerKg ?? prod.pricePerKg;
+    const total = listAction.kg * rate;
+    const sched = lang === 'bn' ? listAction.scheduleBn : listAction.scheduleEn;
+    const photoNoteBn = listAction.hasPhoto ? 'ছবিসহ' : 'ছবি ছাড়া';
+    const photoNoteEn = listAction.hasPhoto ? 'with photo' : 'without photo';
+    if (lang === 'bn') {
+      const schedPart = sched ? `, সময়: ${sched}` : '';
+      return `নিশ্চিত করুন: ${formatFarmerNumber(listAction.kg, 'bn')} কেজি ${crop}, কেজি প্রতি ${formatFarmerCurrency(rate, 'bn')} (মোট ${formatFarmerCurrency(total, 'bn')}, ${photoNoteBn}${schedPart}) বিক্রি তালিকায় যোগ করব কি? হ্যাঁ বা না বলুন।`;
+    }
+    const schedPart = sched ? `, schedule: ${sched}` : '';
+    return `Please confirm: List ${listAction.kg} kg ${crop} at ${formatFarmerCurrency(rate, 'en')}/kg (total ${formatFarmerCurrency(total, 'en')}, ${photoNoteEn}${schedPart})? Say Yes to confirm or No to cancel.`;
+  }
+
+  // Order lifecycle actions (may combine accept + prepare + handover)
+  const orderActions = mutating.filter(
+    (a) =>
+      a.type === 'update_order_status' ||
+      a.type === 'accept_featured_order' ||
+      a.type === 'decline_featured_order' ||
+      a.type === 'undo_featured_order' ||
+      a.type === 'mark_order_prepared' ||
+      a.type === 'complete_handover'
+  );
+  if (orderActions.length > 0 && orderActions.length === mutating.length) {
+    const statusAction = orderActions.find(
+      (a): a is Extract<FarmerAgentAction, { type: 'update_order_status' }> =>
+        a.type === 'update_order_status'
+    );
+    const prepareAction = orderActions.find(
+      (a): a is Extract<FarmerAgentAction, { type: 'mark_order_prepared' }> =>
+        a.type === 'mark_order_prepared'
+    );
+    const handoverAction = orderActions.find(
+      (a): a is Extract<FarmerAgentAction, { type: 'complete_handover' }> =>
+        a.type === 'complete_handover'
+    );
+
+    const targetId =
+      statusAction?.orderId ?? prepareAction?.orderId ?? handoverAction?.orderId;
+    const targetOrder =
+      (targetId ? snapshot.orders.find((o) => o.id === targetId) : undefined) ??
+      snapshot.orders.find((o) => o.status === 'pending') ??
+      snapshot.orders.find((o) => o.status === 'accepted') ??
+      snapshot.orders[0];
+
+    const stepLabels = orderActions.map((a) => describeAction(a, lang));
+    if (statusAction?.all) {
+      const pendingCount = snapshot.orders.filter((o) => o.status === 'pending').length;
+      return lang === 'bn'
+        ? `নিশ্চিত করুন: ${formatFarmerNumber(pendingCount, 'bn')}টি পেন্ডিং অর্ডারে "${stepLabels.join(' → ')}" সম্পন্ন করব কি? হ্যাঁ বা না বলুন।`
+        : `Please confirm: Execute "${stepLabels.join(' → ')}" on ${pendingCount} pending order(s)? Say Yes to confirm or No to cancel.`;
+    }
+
+    const orderDetail = targetOrder ? formatOrderSummaryLine(targetOrder, lang) : '';
+    const sched =
+      lang === 'bn' ? prepareAction?.scheduleBn : prepareAction?.scheduleEn;
+    if (lang === 'bn') {
+      const schedPart = sched ? `, পিকআপ: ${sched}` : '';
+      return `নিশ্চিত করুন: ${orderDetail}${schedPart} — "${stepLabels.join(' → ')}" সম্পন্ন করব কি? হ্যাঁ বা না বলুন।`;
+    }
+    const schedPart = sched ? `, pickup: ${sched}` : '';
+    return `Please confirm: ${orderDetail}${schedPart} — proceed with "${stepLabels.join(' → ')}"? Say Yes to confirm or No to cancel.`;
+  }
+
+  // Fallback for other mutating actions (remove harvest, rate rider, dispute, sign out)
+  const parts = mutating.map((a) => {
+    if (a.type === 'remove_last_harvest') {
+      const target = a.productId
+        ? snapshot.listedHarvests.find((h) => h.productId === a.productId) ??
+          snapshot.listedHarvests[0]
+        : snapshot.listedHarvests[0];
+      if (target) {
+        const c = lang === 'bn' ? target.cropBn : target.crop;
+        return lang === 'bn'
+          ? `${formatFarmerNumber(target.kg, 'bn')} কেজি ${c} লিস্টিং মুছে ফেলা`
+          : `remove ${target.kg} kg ${c} listing`;
+      }
+    }
+    return describeAction(a, lang);
+  });
+
+  return lang === 'bn'
+    ? `নিশ্চিত করুন: ${parts.join(', ')} — এই কাজটি সম্পন্ন করব কি? হ্যাঁ বা না বলুন।`
+    : `Please confirm: ${parts.join(', ')} — should I proceed? Say Yes to confirm or No to cancel.`;
+}
+
+function buildSellCameraPrompt(draft: SellCropDraft, lang: Language): string {
+  const prod = getProductInfo(draft.productId ?? 'tomato');
+  const crop =
+    lang === 'bn'
+      ? draft.cropNameBn || draft.cropName || prod.nameBn
+      : draft.cropName || prod.name;
+  const kg = formatFarmerNumber(draft.kg ?? 0, lang);
+  const rate = formatFarmerCurrency(draft.pricePerKg ?? prod.pricePerKg, lang);
+  if (lang === 'bn') {
+    return `${kg} কেজি ${crop}, কেজি প্রতি ${rate} পেয়েছি। এখন ক্যামেরা খোলা হয়েছে — ফসলের ছবি তুলুন, "ছবি তুলুন" বলুন, অথবা "বাদ দিন" বলুন।`;
+  }
+  return `Got ${kg} kg ${crop} at ${rate}/kg. Camera is open — capture a product photo, say "take photo", or say "skip".`;
+}
+
+export function buildSellPhotoConfirmationPlan(
+  draft: SellCropDraft,
+  photoUri: string | undefined,
+  snapshot: FarmerAppSnapshot
+): AgentPlan {
+  const listAction: FarmerAgentAction = {
+    type: 'list_harvest',
+    productId: draft.productId ?? 'tomato',
+    cropName: draft.cropName,
+    cropNameBn: draft.cropNameBn,
+    kg: draft.kg ?? 1,
+    pricePerKg: draft.pricePerKg,
+    scheduleEn: draft.scheduleEn,
+    scheduleBn: draft.scheduleBn,
+    hasPhoto: Boolean(photoUri),
+    photoUri,
+  };
+  const summary = buildConfirmationSummary([listAction], snapshot);
+  return {
+    actions: [],
+    nextFollowUp: null,
+    pendingConfirmation: { summary, actions: [listAction] },
+    reply: summary,
+    engine: 'local',
+  };
 }
 
 export function buildMarketRateSpeech(
@@ -234,7 +617,7 @@ export function buildMarketRateSpeech(
   const parts = FARM_PRODUCTS.map((p) => {
     const name = lang === 'bn' ? p.nameBn : p.name;
     const rate = formatFarmerCurrency(p.pricePerKg, lang);
-    return lang === 'bn' ? `${name} ${rate}` : `${name} ${rate}`;
+    return `${name} ${rate}`;
   });
 
   return lang === 'bn'
@@ -254,33 +637,393 @@ export function buildStatusSummarySpeech(snapshot: FarmerAppSnapshot): string {
     const nextStep = handoverDone
       ? 'আজকের হস্তান্তর সম্পন্ন হয়েছে।'
       : orderPrepared
-        ? 'পরবর্তী কাজ হলো ড্রাইভার এলে কিউআর দেখিয়ে ক্রেট হস্তান্তর করা।'
+        ? 'পরবর্তী কাজ হলো ড্রাইভার এলে QR দেখিয়ে ক্রেট হস্তান্তর করা।'
         : acceptedOrders.length > 0
           ? 'পরবর্তী কাজ হলো নিশ্চিত করা অর্ডারটি পিকআপের জন্য প্রস্তুত করা।'
           : firstPending
             ? `পরবর্তী কাজ হলো নতুন ${formatFarmerNumber(firstPending.kg, 'bn')} কেজি ${firstPending.cropBn} অর্ডারটি গ্রহণ করা।`
             : 'এখন কোনো পেন্ডিং অর্ডার নেই। নতুন ফসল বিক্রি করতে পারেন।';
 
-    return `${farmerName}, আপনার ${formatFarmerNumber(pendingOrders.length, 'bn')}টি পেন্ডিং অর্ডার এবং ${formatFarmerNumber(listedHarvests.length, 'bn')}টি তালিকাভুক্ত ফসল রয়েছে। নিশ্চিত অর্ডার থেকে মোট আয় ${formatFarmerCurrency(totalEarned, 'bn')}। ${nextStep}`;
+    return `${farmerName}, আপনার ${formatFarmerNumber(pendingOrders.length, 'bn')}টি পেন্ডিং অর্ডার ও ${formatFarmerNumber(listedHarvests.length, 'bn')}টি তালিকাভুক্ত ফসল রয়েছে। মোট আয় ${formatFarmerCurrency(totalEarned, 'bn')}। ${nextStep}`;
   }
 
   const nextStep = handoverDone
     ? 'Today’s handover is complete.'
     : orderPrepared
-      ? 'Your next step is handing over the crates with the QR code to the driver.'
+      ? 'Next step: hand over the crates with the QR code to the driver.'
       : acceptedOrders.length > 0
-        ? 'Your next step is preparing your accepted order for pickup.'
+        ? 'Next step: prepare your accepted order for pickup.'
         : firstPending
-          ? `Your next step is reviewing and accepting the ${firstPending.kg} kg ${firstPending.crop} order.`
-          : 'You have no pending orders right now. You can list a new harvest anytime.';
+          ? `Next step: accept the ${firstPending.kg} kg ${firstPending.crop} order.`
+          : 'No pending orders right now. You can list a new harvest anytime.';
 
-  return `${farmerName}, you have ${pendingOrders.length} pending orders and ${listedHarvests.length} listed harvests. Your total accepted earnings are ${formatFarmerCurrency(totalEarned, 'en')}. ${nextStep}`;
+  return `${farmerName}, you have ${pendingOrders.length} pending orders and ${listedHarvests.length} listed harvests. Accepted earnings: ${formatFarmerCurrency(totalEarned, 'en')}. ${nextStep}`;
+}
+
+function handlePendingConfirmationTurn(
+  transcript: string,
+  snapshot: FarmerAppSnapshot
+): AgentPlan | null {
+  const pending = snapshot.pendingConfirmation;
+  if (!pending) return null;
+  const lang = snapshot.lang;
+
+  if (isAffirmative(transcript)) {
+    return {
+      actions: pending.actions,
+      confirmedPending: true,
+      pendingConfirmation: null,
+      nextFollowUp: null,
+      reply: buildExecutedReply(pending.actions, lang),
+      engine: 'local',
+    };
+  }
+
+  if (isNegativeOrCancel(transcript)) {
+    return {
+      actions: [],
+      cancelledPending: true,
+      pendingConfirmation: null,
+      nextFollowUp: null,
+      reply: lang === 'bn' ? 'ঠিক আছে, কাজটি বাতিল করা হয়েছে।' : 'Okay, cancelled.',
+      engine: 'local',
+    };
+  }
+
+  // Allow inline parameter edits while confirming a crop sale
+  const listIdx = pending.actions.findIndex((a) => a.type === 'list_harvest');
+  if (listIdx !== -1) {
+    const existing = pending.actions[listIdx] as Extract<
+      FarmerAgentAction,
+      { type: 'list_harvest' }
+    >;
+    const normalized = normalizeDigits(transcript).toLowerCase();
+    const mentionsPrice = /(price|rate|taka|tk|৳|দাম|দর|টাকা|রেট)/i.test(normalized);
+    const mentionsKg = /(kg|kilo|কেজি|মণ|মন|maund)/i.test(normalized);
+    const detected = detectProduce(transcript);
+    const schedule = parseVoiceSchedule(transcript);
+    const { kg, pricePerKg } = parseHarvestNumbers(
+      transcript,
+      mentionsPrice && !mentionsKg ? 'price' : 'kg'
+    );
+
+    if (detected || kg !== undefined || pricePerKg !== undefined || schedule) {
+      const updated: Extract<FarmerAgentAction, { type: 'list_harvest' }> = {
+        ...existing,
+        productId: detected?.productId ?? existing.productId,
+        cropName: detected?.name ?? existing.cropName,
+        cropNameBn: detected?.nameBn ?? existing.cropNameBn,
+        kg: kg ?? existing.kg,
+        pricePerKg: pricePerKg ?? existing.pricePerKg,
+        scheduleEn: schedule?.scheduleEn ?? existing.scheduleEn,
+        scheduleBn: schedule?.scheduleBn ?? existing.scheduleBn,
+      };
+      const updatedActions = pending.actions.map((a, idx) =>
+        idx === listIdx ? updated : a
+      );
+      const summary = buildConfirmationSummary(updatedActions, snapshot);
+      return {
+        actions: [],
+        nextFollowUp: null,
+        pendingConfirmation: { summary, actions: updatedActions },
+        reply: summary,
+        engine: 'local',
+      };
+    }
+  }
+
+  return null;
+}
+
+function handlePendingFollowUpTurn(
+  transcript: string,
+  snapshot: FarmerAppSnapshot
+): AgentPlan | null {
+  const followUp = snapshot.pendingFollowUp;
+  if (!followUp) return null;
+  const lang = snapshot.lang;
+
+  if (isNegativeOrCancel(transcript)) {
+    return {
+      actions: [],
+      cancelledPending: true,
+      nextFollowUp: null,
+      pendingConfirmation: null,
+      reply: lang === 'bn' ? 'ঠিক আছে, বাতিল করা হয়েছে।' : 'Okay, cancelled.',
+      engine: 'local',
+    };
+  }
+
+  if (followUp.kind === 'capture_photo') {
+    const normalized = normalizeDigits(transcript).trim().toLowerCase();
+    if (
+      /(take\s*photo|capture|snap|shoot|click|photo|ছবি\s*তুল|ছবি\s*তোল|তুলুন|তোলো|ক্লিক|ক্যামেরা)/i.test(
+        normalized
+      ) &&
+      !/(skip|no\s*photo|without|বাদ|ছাড়া|লাগবে\s*না)/i.test(normalized)
+    ) {
+      return {
+        actions: [{ type: 'navigate', view: 'add_harvest' }],
+        openCamera: true,
+        triggerCameraCapture: true,
+        nextFollowUp: followUp,
+        pendingConfirmation: null,
+        reply: lang === 'bn' ? 'ছবি তোলা হচ্ছে...' : 'Capturing photo...',
+        engine: 'local',
+      };
+    }
+
+    if (
+      /(skip|no\s*photo|without\s*photo|বাদ\s*দিন|বাদ\s*দাও|ছবি\s*ছাড়া|ছবি\s*লাগবে\s*না|স্কিপ)/i.test(
+        normalized
+      )
+    ) {
+      return buildSellPhotoConfirmationPlan(followUp.draft, undefined, snapshot);
+    }
+
+    return {
+      actions: [{ type: 'navigate', view: 'add_harvest' }],
+      openCamera: true,
+      nextFollowUp: followUp,
+      pendingConfirmation: null,
+      reply:
+        lang === 'bn'
+          ? 'ক্যামেরা থেকে ফসলের ছবি তুলুন ("ছবি তুলুন"), অথবা ছবি ছাড়াই এগোতে "বাদ দিন" বলুন।'
+          : 'Capture a photo using the camera (say "take photo"), or say "skip" to continue without a photo.',
+      engine: 'local',
+    };
+  }
+
+  if (followUp.kind === 'sell_crop') {
+    const bareRole: 'kg' | 'price' | undefined =
+      followUp.missing.length === 1 && followUp.missing[0] === 'price'
+        ? 'price'
+        : followUp.missing.length === 1 && followUp.missing[0] === 'kg'
+          ? 'kg'
+          : undefined;
+    const detectedProduce = detectProduce(transcript);
+    const { kg, pricePerKg } = parseHarvestNumbers(transcript, bareRole);
+    const schedule = parseVoiceSchedule(transcript);
+    const customCrop =
+      !followUp.draft.cropName && !detectedProduce
+        ? extractCustomCropName(transcript)
+        : undefined;
+
+    if (
+      !detectedProduce &&
+      !customCrop &&
+      kg === undefined &&
+      pricePerKg === undefined &&
+      !schedule
+    ) {
+      return null;
+    }
+
+    const nextDraft: SellCropDraft = {
+      ...followUp.draft,
+      productId: detectedProduce?.productId ?? followUp.draft.productId,
+      cropName: detectedProduce?.name ?? customCrop ?? followUp.draft.cropName,
+      cropNameBn:
+        detectedProduce?.nameBn ?? customCrop ?? followUp.draft.cropNameBn,
+      kg: kg ?? followUp.draft.kg,
+      pricePerKg: pricePerKg ?? followUp.draft.pricePerKg,
+      scheduleEn: schedule?.scheduleEn ?? followUp.draft.scheduleEn,
+      scheduleBn: schedule?.scheduleBn ?? followUp.draft.scheduleBn,
+    };
+
+    const missing = getSellMissing(nextDraft);
+    if (missing.length > 0) {
+      return {
+        actions: [],
+        nextFollowUp: { kind: 'sell_crop', draft: nextDraft, missing },
+        pendingConfirmation: null,
+        reply: buildSellFollowUpPrompt(nextDraft, missing, lang),
+        engine: 'local',
+      };
+    }
+
+    if (!nextDraft.hasPhoto && !nextDraft.photoUri) {
+      return {
+        actions: [{ type: 'navigate', view: 'add_harvest' }],
+        openCamera: true,
+        nextFollowUp: { kind: 'capture_photo', draft: nextDraft },
+        pendingConfirmation: null,
+        reply: buildSellCameraPrompt(nextDraft, lang),
+        engine: 'local',
+      };
+    }
+
+    return buildSellPhotoConfirmationPlan(nextDraft, nextDraft.photoUri, snapshot);
+  }
+
+  if (followUp.kind === 'pick_order') {
+    const normalized = normalizeDigits(transcript).trim().toLowerCase();
+    const candidates = snapshot.orders.filter((o) =>
+      followUp.candidateIds.includes(o.id)
+    );
+    const wantsAll = /(all|every|সব|সকল|সবগুলো)/i.test(normalized);
+    const numMatch = normalized.match(/\b(\d+)\b/);
+    const idxOrder =
+      numMatch && Number(numMatch[1]) >= 1 && Number(numMatch[1]) <= candidates.length
+        ? candidates[Number(numMatch[1]) - 1]
+        : undefined;
+    const shopOrder = candidates.find(
+      (o) =>
+        (o.shop && normalized.includes(o.shop.toLowerCase())) ||
+        (o.shopBn && normalized.includes(o.shopBn.toLowerCase()))
+    );
+    const detected = detectProduce(transcript);
+    const cropOrder = candidates.find(
+      (o) =>
+        (detected &&
+          (o.productId === detected.productId ||
+            o.crop.toLowerCase().includes(detected.name.toLowerCase()) ||
+            o.cropBn.includes(detected.nameBn))) ||
+        normalized.includes(o.crop.toLowerCase()) ||
+        normalized.includes(o.cropBn.toLowerCase())
+    );
+    const chosen = shopOrder ?? cropOrder ?? idxOrder;
+
+    if (!wantsAll && !chosen) {
+      const listLines = candidates
+        .map(
+          (o, i) =>
+            `${formatFarmerNumber(i + 1, lang)}. ${formatOrderSummaryLine(o, lang)}`
+        )
+        .join(', ');
+      return {
+        actions: [],
+        nextFollowUp: followUp,
+        pendingConfirmation: null,
+        reply:
+          lang === 'bn'
+            ? `দয়া করে নম্বর বা ফসলের নাম বলুন (${listLines}) অথবা "সবগুলো" বলুন।`
+            : `Please say the order number or crop (${listLines}), or say "all".`,
+        engine: 'local',
+      };
+    }
+
+    const actions: FarmerAgentAction[] = [];
+    if (wantsAll) {
+      actions.push({
+        type: 'update_order_status',
+        status: followUp.status,
+        all: true,
+      });
+    } else if (chosen) {
+      actions.push({
+        type: 'update_order_status',
+        status: followUp.status,
+        orderId: chosen.id,
+      });
+    }
+    if (followUp.alsoPrepare && followUp.status === 'accepted') {
+      actions.push({
+        type: 'mark_order_prepared',
+        orderId: chosen?.id,
+        scheduleEn: followUp.scheduleEn,
+        scheduleBn: followUp.scheduleBn,
+      });
+    }
+    if (followUp.alsoHandover && followUp.status === 'accepted') {
+      actions.push({ type: 'complete_handover', orderId: chosen?.id });
+    }
+
+    const summary = buildConfirmationSummary(actions, snapshot);
+    return {
+      actions: [],
+      nextFollowUp: null,
+      pendingConfirmation: { summary, actions },
+      reply: summary,
+      engine: 'local',
+    };
+  }
+
+  if (followUp.kind === 'rate_rider') {
+    const normalized = normalizeDigits(transcript).trim();
+    const match = normalized.match(/\b([1-5])\b/);
+    if (!match) {
+      return {
+        actions: [],
+        nextFollowUp: followUp,
+        pendingConfirmation: null,
+        reply:
+          lang === 'bn'
+            ? 'দয়া করে ১ থেকে ৫-এর মধ্যে একটি সংখ্যা বলুন (যেমন: ৫ স্টার)।'
+            : 'Please give a rating number between 1 and 5 (for example, 5 stars).',
+        engine: 'local',
+      };
+    }
+    const rating = Number(match[1]);
+    const rateAction: FarmerAgentAction = {
+      type: 'rate_rider',
+      rating,
+      orderId: followUp.orderId,
+    };
+    const summary = buildConfirmationSummary([rateAction], snapshot);
+    return {
+      actions: [],
+      nextFollowUp: null,
+      pendingConfirmation: { summary, actions: [rateAction] },
+      reply: summary,
+      engine: 'local',
+    };
+  }
+
+  return null;
+}
+
+function finalizeFreshPlan(
+  rawActions: FarmerAgentAction[],
+  rawReplyParts: string[],
+  snapshot: FarmerAppSnapshot,
+  engine: 'local' | 'gemini',
+  explicitFollowUp?: PendingFollowUp | null,
+  openCamera?: boolean
+): AgentPlan {
+  if (explicitFollowUp) {
+    return {
+      reply: rawReplyParts.join(' '),
+      actions: rawActions.filter((a) => !isMutatingAction(a)),
+      nextFollowUp: explicitFollowUp,
+      pendingConfirmation: null,
+      openCamera,
+      engine,
+    };
+  }
+
+  const mutating = rawActions.filter(isMutatingAction);
+  const nonMutating = rawActions.filter((a) => !isMutatingAction(a));
+
+  if (mutating.length > 0) {
+    const summary = buildConfirmationSummary(mutating, snapshot);
+    return {
+      reply: summary,
+      actions: nonMutating,
+      nextFollowUp: null,
+      pendingConfirmation: { summary, actions: mutating },
+      engine,
+    };
+  }
+
+  return {
+    reply: rawReplyParts.join(' '),
+    actions: nonMutating,
+    nextFollowUp: null,
+    pendingConfirmation: null,
+    engine,
+  };
 }
 
 function parseSingleClause(
   clause: string,
   snapshot: FarmerAppSnapshot
-): { actions: FarmerAgentAction[]; replyParts: string[] } {
+): {
+  actions: FarmerAgentAction[];
+  replyParts: string[];
+  followUp?: PendingFollowUp;
+  openCamera?: boolean;
+} {
   const text = normalizeDigits(clause).trim();
   const lower = text.toLowerCase();
   const lang = snapshot.lang;
@@ -309,16 +1052,34 @@ function parseSingleClause(
     return { actions, replyParts };
   }
 
-  // 2. Sign out
+  // 2. Sign out (confirmed)
   if (/(sign\s*out|log\s*out|সাইন\s*আউট|লগ\s*আউট|বের\s*হয়ে\s*যাও)/i.test(lower)) {
     actions.push({ type: 'sign_out' });
-    replyParts.push(
-      lang === 'bn' ? 'আপনার অ্যাকাউন্ট থেকে সাইন আউট করা হচ্ছে।' : 'Signing you out now.'
-    );
     return { actions, replyParts };
   }
 
-  // 3. Call driver / support
+  // 3. Rate rider / driver (ask follow-up if star count missing, else confirm)
+  if (
+    /(rate|review|star|স্টার|রেটিং|রিভিউ|মূল্যায়ন)/i.test(lower) &&
+    /(driver|rider|delivery|ড্রাইভার|চালক|রাইডার)/i.test(lower)
+  ) {
+    const numMatch = lower.match(/\b([1-5])\b/);
+    if (!numMatch) {
+      return {
+        actions: [{ type: 'navigate', view: 'orders', ordersTab: 'handover' }],
+        replyParts: [
+          lang === 'bn'
+            ? 'চালককে ১ থেকে ৫-এর মধ্যে কত স্টার রেটিং দিতে চান?'
+            : 'How many stars from 1 to 5 would you like to give the rider?',
+        ],
+        followUp: { kind: 'rate_rider' },
+      };
+    }
+    actions.push({ type: 'rate_rider', rating: Number(numMatch[1]) });
+    return { actions, replyParts };
+  }
+
+  // 4. Call driver / support (non-mutating external dial)
   if (
     /(call|phone|dial|ফোন|কল).*(driver|van|rider|ড্রাইভার|চালক|ভ্যান)|(driver|van|ড্রাইভার|চালক).*(call|phone|ফোন|কল)/i.test(
       lower
@@ -326,9 +1087,7 @@ function parseSingleClause(
   ) {
     actions.push({ type: 'call_driver' });
     replyParts.push(
-      lang === 'bn'
-        ? 'পিকআপ ড্রাইভার কামাল ভাইকে কল করা হচ্ছে।'
-        : 'Dialing pickup driver Kamal now.'
+      lang === 'bn' ? 'পিকআপ চালককে কল করা হচ্ছে।' : 'Dialing pickup driver now.'
     );
     return { actions, replyParts };
   }
@@ -347,124 +1106,108 @@ function parseSingleClause(
     return { actions, replyParts };
   }
 
-  // 4. Submit dispute
+  // 5. Submit dispute (confirmed)
   if (
     /(dispute|complain|complaint|report deduction|wrong deduction|অভিযোগ|ডিসপিউট|আপত্তি|ভুল\s*কাটা)/i.test(
       lower
     )
   ) {
+    actions.push({ type: 'navigate', view: 'help' });
     actions.push({ type: 'submit_dispute', reason: text });
-    replyParts.push(FARMER_COPY[lang].help.disputeDone);
     return { actions, replyParts };
   }
 
-  // 5. Remove harvest
+  // 6. Remove harvest (confirmed)
   if (
     /(remove|delete|cancel|undo|মুছে|বাদ|বাতিল).*(harvest|listing|ফসল|লিস্ট)/i.test(
       lower
     )
   ) {
-    const crop = detectCrop(lower);
-    actions.push({ type: 'remove_last_harvest', productId: crop });
-    replyParts.push(
-      lang === 'bn'
-        ? 'সর্বশেষ তালিকাভুক্ত ফসলটি মুছে ফেলা হয়েছে।'
-        : 'Removed the latest harvest listing.'
-    );
+    const detected = detectProduce(text);
+    actions.push({ type: 'remove_last_harvest', productId: detected?.productId });
     return { actions, replyParts };
   }
 
-  // 6. List / sell harvest with crop or explicit quantity
-  const detectedCrop = detectCrop(lower);
-  const { kg, pricePerKg } = parseHarvestNumbers(lower);
-  const isOrderIntent = /(order|অর্ডার|swapno|স্বপ্ন|meena|মীনা|accept|decline|reject|skip|গ্রহণ|বাতিল|বাদ)/i.test(
-    lower
-  );
-  const isPriceQuery = /(rate|price|দাম|দর|বাজার\s*দর|কত\s*টাকা\s*কেজি)/i.test(lower) &&
-    !/(sell|list|add|post|have|বিক্রি|লিস্ট|যোগ|আছে|তুলতে|তালিকা)/i.test(lower);
+  // 7. Crop Selling (strict slot checking — ask follow-up for missing crop / kg / price)
+  const detectedProduce = detectProduce(text);
+  const { kg, pricePerKg } = parseHarvestNumbers(text);
+  const schedule = parseVoiceSchedule(text);
+  const isOrderIntent =
+    /(order|অর্ডার|accept|decline|reject|skip|handover|crate|pack|প্যাক|ক্রেট|প্রস্তুত|হস্তান্তর|গ্রহণ|বাতিল)/i.test(
+      lower
+    );
+  const isPriceQuery =
+    /(rate|price|দাম|দর|বাজার\s*দর|কত\s*টাকা\s*কেজি)/i.test(lower) &&
+    !/(sell|list|add|post|have|বিক্রি|লিস্ট|যোগ|আছে|তুলতে|তালিকা)/i.test(lower) &&
+    kg === undefined;
+  const customCrop =
+    !detectedProduce && kg !== undefined ? extractCustomCropName(text) : undefined;
 
   if (
     !isOrderIntent &&
     !isPriceQuery &&
-    ((detectedCrop &&
+    (((detectedProduce || customCrop) &&
       (kg !== undefined ||
-        /(sell|list|add|post|have|harvest|বিক্রি|লিস্ট|যোগ|আছে|ফসল|তালিকা)/i.test(lower))) ||
-      /(list\s+harvest|add\s+harvest|sell\s+crop|ফসল\s+বিক্রি|নতুন\s+ফসল\s+যোগ)/i.test(lower))
+        /(sell|list|add|post|have|harvest|বিক্রি|লিস্ট|যোগ|আছে|ফসল|তালিকা)/i.test(
+          lower
+        ))) ||
+      /(list\s+harvest|add\s+harvest|sell\s+crop|ফসল\s+বিক্রি|নতুন\s+ফসল\s+যোগ)/i.test(
+        lower
+      ))
   ) {
-    if (!detectedCrop && kg === undefined) {
-      actions.push({ type: 'navigate', view: 'add_harvest' });
-      replyParts.push(
-        lang === 'bn'
-          ? 'ফসল বিক্রির স্ক্রিন খোলা হয়েছে। কোন ফসল কত কেজি বিক্রি করবেন তা বলুন।'
-          : 'Opened Add Harvest. Tell me which crop and how many kg you want to list.'
-      );
-      return { actions, replyParts };
+    const draft: SellCropDraft = {
+      productId: detectedProduce?.productId ?? (customCrop ? 'tomato' : undefined),
+      cropName: detectedProduce?.name ?? customCrop,
+      cropNameBn: detectedProduce?.nameBn ?? customCrop,
+      kg,
+      pricePerKg,
+      scheduleEn: schedule?.scheduleEn,
+      scheduleBn: schedule?.scheduleBn,
+      hasPhoto: /(photo|picture|ছবি)/i.test(lower),
+    };
+    const missing = getSellMissing(draft);
+    if (missing.length > 0) {
+      return {
+        actions: [{ type: 'navigate', view: 'add_harvest' }],
+        replyParts: [buildSellFollowUpPrompt(draft, missing, lang)],
+        followUp: { kind: 'sell_crop', draft, missing },
+      };
     }
 
-    const productId: ProductId = detectedCrop ?? 'tomato';
-    const prod = getProductInfo(productId);
-    const finalKg = kg ?? 50;
-    const finalPrice = pricePerKg ?? prod.pricePerKg;
-    const hasPhoto = /(photo|picture|ছবি)/i.test(lower);
+    if (!draft.hasPhoto && !draft.photoUri) {
+      return {
+        actions: [{ type: 'navigate', view: 'add_harvest' }],
+        replyParts: [buildSellCameraPrompt(draft, lang)],
+        followUp: { kind: 'capture_photo', draft },
+        openCamera: true,
+      };
+    }
 
+    actions.push({ type: 'navigate', view: 'add_harvest' });
     actions.push({
       type: 'list_harvest',
-      productId,
-      kg: finalKg,
-      pricePerKg: finalPrice,
-      hasPhoto,
+      productId: draft.productId ?? 'tomato',
+      cropName: draft.cropName,
+      cropNameBn: draft.cropNameBn,
+      kg: draft.kg!,
+      pricePerKg: draft.pricePerKg!,
+      scheduleEn: draft.scheduleEn,
+      scheduleBn: draft.scheduleBn,
+      hasPhoto: draft.hasPhoto,
     });
+    return { actions, replyParts };
+  }
 
-    const cropLabel = lang === 'bn' ? prod.nameBn : prod.name;
-    const kgStr = formatFarmerNumber(finalKg, lang);
-    const priceStr = formatFarmerCurrency(finalPrice, lang);
-    replyParts.push(
-      lang === 'bn'
-        ? `হয়ে গেছে! ${kgStr} কেজি ${cropLabel} কেজি প্রতি ${priceStr} দরে বিক্রি তালিকায় যোগ করা হয়েছে।`
-        : `Done! Listed ${kgStr} kg of ${cropLabel} at ${priceStr} per kg.`
+  // 8. End-to-End Order Lifecycle (disambiguate when multiple orders exist, else confirm)
+  const wantsAccept =
+    /(accept|confirm|approve|take|গ্রহণ|নিবো|নিচ্ছি|এক্সেপ্ট|রাজি)/i.test(lower);
+  const wantsPrepare =
+    /(crate|crates|pack|packed|prepared|ready|ক্রেট|প্যাক|প্রস্তুত|রেডি)/i.test(lower);
+  const wantsHandover =
+    /(handover|hand\s*over|gave\s*to\s*driver|হ্যান্ডওভার|হস্তান্তর|বুঝিয়ে|ভ্যানে\s*তুলে|ড্রাইভারকে\s*দিয়েছি)/i.test(
+      lower
     );
-    return { actions, replyParts };
-  }
 
-  // 7. Complete Handover
-  if (
-    /(complete\s*handover|confirm\s*handover|handover\s*done|hand\s*over|gave\s*to\s*driver|হ্যান্ডওভার|হস্তান্তর\s*(?:সম্পন্ন|নিশ্চিত|করো|হয়েছে)|ভ্যানে\s*তুলে|ড্রাইভারকে\s*দিয়েছি)/i.test(
-      lower
-    )
-  ) {
-    if (/(open|show|go|দেখাও|যাও)/i.test(lower) && !/(confirm|complete|done|নিশ্চিত|সম্পন্ন|দিয়েছি)/i.test(lower)) {
-      actions.push({ type: 'navigate', view: 'orders', ordersTab: 'handover' });
-      replyParts.push(
-        lang === 'bn'
-          ? 'হস্তান্তর স্ক্রিন খোলা হয়েছে।'
-          : 'Opened the tracked handover screen.'
-      );
-      return { actions, replyParts };
-    }
-    actions.push({ type: 'complete_handover' });
-    replyParts.push(FARMER_COPY[lang].handover.doneSpeech);
-    return { actions, replyParts };
-  }
-
-  // 8. Mark Crates Prepared / Ready for pickup
-  if (
-    /(crate|crates|pack|packed|prepared|ready\s*for\s*pickup|mark\s*ready|ক্রেট|প্যাক|প্রস্তুত\s*(?:আছে|করেছি|হয়েছে|করো)|রেডি\s*(?:আছে|করেছি|হয়েছে|করো))/i.test(
-      lower
-    )
-  ) {
-    if (/(open|show|go|দেখাও|যাও)/i.test(lower) && !/(mark|ready|packed|done|করেছি|হয়েছে|রেডি)/i.test(lower)) {
-      actions.push({ type: 'navigate', view: 'orders', ordersTab: 'prepare' });
-      replyParts.push(
-        lang === 'bn' ? 'প্রস্তুতি স্ক্রিন খোলা হয়েছে।' : 'Opened Prepare for Pickup.'
-      );
-      return { actions, replyParts };
-    }
-    actions.push({ type: 'mark_order_prepared' });
-    replyParts.push(FARMER_COPY[lang].prepare.readySpeech);
-    return { actions, replyParts };
-  }
-
-  // 9. Accept / Decline / Undo Orders (matched dynamically against live Supabase orders)
   const wantsAll = /(all|every|সব|সকল|সবগুলো)/i.test(lower);
   const indexMatch = lower.match(/(?:order|অর্ডার)\s*#?\s*(\d+)\b/i);
   const indexOrder = indexMatch
@@ -475,123 +1218,186 @@ function parseSingleClause(
       (o.shop && lower.includes(o.shop.toLowerCase())) ||
       (o.shopBn && lower.includes(o.shopBn.toLowerCase()))
   );
-  const matchedOrderId = shopMatchedOrder?.id ?? indexOrder?.id;
+  const cropMatchedOrder = detectedProduce
+    ? snapshot.orders.find(
+        (o) =>
+          o.productId === detectedProduce.productId ||
+          o.crop.toLowerCase().includes(detectedProduce.name.toLowerCase()) ||
+          o.cropBn.includes(detectedProduce.nameBn)
+      )
+    : undefined;
+  const matchedOrderId =
+    shopMatchedOrder?.id ?? indexOrder?.id ?? cropMatchedOrder?.id;
 
-  if (/(accept|confirm|approve|take|গ্রহণ|নিবো|নিচ্ছি|এক্সেপ্ট|হ্যাঁ\s*অর্ডার|রাজি)/i.test(lower)) {
-    if (wantsAll) {
-      actions.push({ type: 'update_order_status', status: 'accepted', all: true });
+  if (wantsAccept || wantsPrepare || wantsHandover) {
+    const onlyOpenTab =
+      /(open|show|go|দেখাও|যাও)/i.test(lower) &&
+      !wantsAccept &&
+      !/(mark|done|complete|confirm|ready|packed|করেছি|হয়েছে|করো|দাও|সম্পন্ন|নিশ্চিত|রেডি)/i.test(
+        lower
+      );
+
+    if (onlyOpenTab) {
+      const tab: OrdersSubTab = wantsHandover
+        ? 'handover'
+        : wantsPrepare
+          ? 'prepare'
+          : 'new';
+      actions.push({ type: 'navigate', view: 'orders', ordersTab: tab });
       replyParts.push(
-        lang === 'bn'
-          ? 'সব পেন্ডিং অর্ডার গ্রহণ করা হয়েছে।'
-          : 'Accepted all pending orders.'
+        lang === 'bn' ? 'অর্ডার ট্যাব খোলা হয়েছে।' : 'Opened requested orders tab.'
       );
       return { actions, replyParts };
     }
 
-    if (matchedOrderId || detectedCrop) {
+    const pendingOrders = snapshot.orders.filter((o) => o.status === 'pending');
+
+    if (wantsAccept) {
+      if (wantsAll) {
+        if (pendingOrders.length === 0) {
+          actions.push({ type: 'navigate', view: 'orders', ordersTab: 'all' });
+          replyParts.push(
+            lang === 'bn' ? 'এখন কোনো পেন্ডিং অর্ডার নেই।' : 'No pending orders right now.'
+          );
+          return { actions, replyParts };
+        }
+        actions.push({ type: 'navigate', view: 'orders', ordersTab: 'all' });
+        actions.push({ type: 'update_order_status', status: 'accepted', all: true });
+      } else if (!matchedOrderId && pendingOrders.length > 1) {
+        const listLines = pendingOrders
+          .slice(0, 4)
+          .map(
+            (o, i) =>
+              `${formatFarmerNumber(i + 1, lang)}. ${formatOrderSummaryLine(o, lang)}`
+          )
+          .join('; ');
+        return {
+          actions: [{ type: 'navigate', view: 'orders', ordersTab: 'all' }],
+          replyParts: [
+            lang === 'bn'
+              ? `আপনার ${formatFarmerNumber(pendingOrders.length, 'bn')}টি নতুন অর্ডার আছে (${listLines})। কোনটি গ্রহণ করবেন?`
+              : `You have ${pendingOrders.length} pending orders (${listLines}). Which one would you like to accept, or all?`,
+          ],
+          followUp: {
+            kind: 'pick_order',
+            status: 'accepted',
+            alsoPrepare: wantsPrepare,
+            alsoHandover: wantsHandover,
+            scheduleEn: schedule?.scheduleEn,
+            scheduleBn: schedule?.scheduleBn,
+            candidateIds: pendingOrders.map((o) => o.id),
+          },
+        };
+      } else {
+        const target =
+          snapshot.orders.find((o) => o.id === matchedOrderId) ?? pendingOrders[0];
+        if (!target) {
+          actions.push({ type: 'navigate', view: 'orders', ordersTab: 'all' });
+          replyParts.push(
+            lang === 'bn' ? 'এখন কোনো পেন্ডিং অর্ডার নেই।' : 'No pending orders right now.'
+          );
+          return { actions, replyParts };
+        }
+        actions.push({ type: 'navigate', view: 'orders', ordersTab: 'new' });
+        actions.push({
+          type: 'update_order_status',
+          status: 'accepted',
+          orderId: target.id,
+        });
+      }
+    }
+
+    if (wantsPrepare) {
       actions.push({
-        type: 'update_order_status',
-        status: 'accepted',
+        type: 'navigate',
+        view: 'orders',
+        ordersTab: wantsHandover ? 'handover' : 'prepare',
+      });
+      actions.push({
+        type: 'mark_order_prepared',
         orderId: matchedOrderId,
-        crop: matchedOrderId ? undefined : detectedCrop,
+        scheduleEn: schedule?.scheduleEn,
+        scheduleBn: schedule?.scheduleBn,
       });
-      replyParts.push(
-        lang === 'bn'
-          ? 'অর্ডারটি গ্রহণ করা হয়েছে।'
-          : 'Order accepted successfully.'
-      );
-      return { actions, replyParts };
     }
 
-    const nextPending = snapshot.orders.find((o) => o.status === 'pending');
-    if (nextPending) {
-      actions.push({
-        type: 'update_order_status',
-        status: 'accepted',
-        orderId: nextPending.id,
-      });
-      const crop = lang === 'bn' ? nextPending.cropBn : nextPending.crop;
-      replyParts.push(
-        lang === 'bn'
-          ? `${crop} অর্ডারটি গ্রহণ করা হয়েছে।`
-          : `Accepted the ${crop} order.`
-      );
-      return { actions, replyParts };
+    if (wantsHandover) {
+      actions.push({ type: 'navigate', view: 'orders', ordersTab: 'handover' });
+      actions.push({ type: 'complete_handover', orderId: matchedOrderId });
     }
 
-    actions.push({ type: 'navigate', view: 'orders', ordersTab: 'all' });
-    replyParts.push(
-      lang === 'bn'
-        ? 'এখন কোনো পেন্ডিং অর্ডার নেই।'
-        : 'There are no pending orders right now.'
-    );
     return { actions, replyParts };
   }
 
   if (/(decline|reject|skip|cancel|বাতিল|বাদ\s*দাও|নিবো\s*না|না\s*করে|স্কিপ)/i.test(lower)) {
+    const pendingOrders = snapshot.orders.filter((o) => o.status === 'pending');
     if (wantsAll) {
       actions.push({ type: 'update_order_status', status: 'rejected', all: true });
-      replyParts.push(
-        lang === 'bn' ? 'সব পেন্ডিং অর্ডার বাতিল করা হয়েছে।' : 'Declined all pending orders.'
-      );
       return { actions, replyParts };
     }
+    if (!matchedOrderId && pendingOrders.length > 1) {
+      const listLines = pendingOrders
+        .slice(0, 4)
+        .map(
+          (o, i) =>
+            `${formatFarmerNumber(i + 1, lang)}. ${formatOrderSummaryLine(o, lang)}`
+        )
+        .join('; ');
+      return {
+        actions: [{ type: 'navigate', view: 'orders', ordersTab: 'all' }],
+        replyParts: [
+          lang === 'bn'
+            ? `কোন অর্ডারটি বাতিল করতে চান? (${listLines})`
+            : `Which order would you like to decline? (${listLines})`,
+        ],
+        followUp: {
+          kind: 'pick_order',
+          status: 'rejected',
+          candidateIds: pendingOrders.map((o) => o.id),
+        },
+      };
+    }
 
-    if (matchedOrderId || detectedCrop) {
+    if (matchedOrderId || detectedProduce) {
       actions.push({
         type: 'update_order_status',
         status: 'rejected',
         orderId: matchedOrderId,
-        crop: matchedOrderId ? undefined : detectedCrop,
+        crop: matchedOrderId ? undefined : detectedProduce?.productId,
       });
-      replyParts.push(
-        lang === 'bn' ? 'অর্ডারটি বাতিল করা হয়েছে।' : 'Order skipped.'
-      );
       return { actions, replyParts };
     }
 
     actions.push({ type: 'decline_featured_order' });
-    replyParts.push(FARMER_COPY[lang].newOrder.declinedSpeech);
     return { actions, replyParts };
   }
 
   if (/(undo|restore|reset|ফিরিয়ে\s*আনো|আগের\s*অবস্থায়)/i.test(lower)) {
     if (wantsAll) {
       actions.push({ type: 'update_order_status', status: 'pending', all: true });
-      replyParts.push(
-        lang === 'bn'
-          ? 'সব অর্ডার আবার পেন্ডিং অবস্থায় ফিরিয়ে আনা হয়েছে।'
-          : 'Restored all orders to pending.'
-      );
       return { actions, replyParts };
     }
-    if (matchedOrderId || detectedCrop) {
+    if (matchedOrderId || detectedProduce) {
       actions.push({
         type: 'update_order_status',
         status: 'pending',
         orderId: matchedOrderId,
-        crop: matchedOrderId ? undefined : detectedCrop,
+        crop: matchedOrderId ? undefined : detectedProduce?.productId,
       });
-      replyParts.push(
-        lang === 'bn' ? 'অর্ডারটি আবার পেন্ডিং করা হয়েছে।' : 'Restored order to pending.'
-      );
       return { actions, replyParts };
     }
     actions.push({ type: 'undo_featured_order' });
-    replyParts.push(
-      lang === 'bn' ? 'অর্ডারটি আবার পেন্ডিং করা হয়েছে।' : 'Restored order to pending.'
-    );
     return { actions, replyParts };
   }
 
-  // 10. Market rates
+  // 9. Market rates
   if (/(market|rate|price|বাজার|দাম|দর)/i.test(lower)) {
-    actions.push({ type: 'read_market_rates', productId: detectedCrop });
-    replyParts.push(buildMarketRateSpeech(lang, detectedCrop));
+    actions.push({ type: 'read_market_rates', productId: detectedProduce?.productId });
+    replyParts.push(buildMarketRateSpeech(lang, detectedProduce?.productId));
     return { actions, replyParts };
   }
 
-  // 11. Money, Weekly income, Deduction explanation
+  // 10. Money, Weekly income, Deduction explanation
   if (
     /(money|payment|payout|income|profit|earning|deduct|cut|damage|টাকা|আয়|লাভ|পেমেন্ট|হিসাব|কাটা|নষ্ট|ক্ষতি)/i.test(
       lower
@@ -610,25 +1416,23 @@ function parseSingleClause(
       replyParts.push(
         lang === 'bn'
           ? `এই সপ্তাহে নিশ্চিত করা ${formatFarmerNumber(acceptedOrders.length, 'bn')}টি অর্ডার থেকে আপনার মোট আয় ${formatFarmerCurrency(totalEarned, 'bn')}।`
-          : `You have earned ${formatFarmerCurrency(totalEarned, 'en')} across ${acceptedOrders.length} accepted orders.`
+          : `You earned ${formatFarmerCurrency(totalEarned, 'en')} across ${acceptedOrders.length} accepted orders.`
       );
     } else if (latestOrder) {
       replyParts.push(
         lang === 'bn'
-          ? `আপনার সর্বশেষ ${latestOrder.cropBn} অর্ডারের পেমেন্ট ${formatFarmerCurrency(latestOrder.payout, 'bn')}।`
-          : `Your latest ${latestOrder.crop} order payout is ${formatFarmerCurrency(latestOrder.payout, 'en')}.`
+          ? `সর্বশেষ ${latestOrder.cropBn} অর্ডারের পেমেন্ট ${formatFarmerCurrency(latestOrder.payout, 'bn')}।`
+          : `Latest ${latestOrder.crop} order payout is ${formatFarmerCurrency(latestOrder.payout, 'en')}.`
       );
     } else {
       replyParts.push(
-        lang === 'bn'
-          ? 'এখনো কোনো নিশ্চিত অর্ডার নেই। অর্ডার গ্রহণ করলে এখানে পেমেন্টের হিসাব দেখাবে।'
-          : 'No accepted orders yet. Once you accept an order, your payout breakdown will appear here.'
+        lang === 'bn' ? 'এখনো কোনো নিশ্চিত অর্ডার নেই।' : 'No accepted orders yet.'
       );
     }
     return { actions, replyParts };
   }
 
-  // 12. Daily Summary / Next Task
+  // 11. Daily Summary / Next Task
   if (
     /(summary|status|overview|next\s*task|what\s*next|how\s*many\s*order|সারসংক্ষেপ|অবস্থা|পরের\s*কাজ|কয়টা\s*অর্ডার|আজকের\s*কাজ)/i.test(
       lower
@@ -639,7 +1443,7 @@ function parseSingleClause(
     return { actions, replyParts };
   }
 
-  // 13. General Navigation
+  // 12. General Navigation
   if (/(order|অর্ডার)/i.test(lower)) {
     const tab = /(prepare|প্রস্তুত)/i.test(lower)
       ? 'prepare'
@@ -649,36 +1453,29 @@ function parseSingleClause(
           ? 'all'
           : 'new';
     actions.push({ type: 'navigate', view: 'orders', ordersTab: tab });
-    replyParts.push(
-      lang === 'bn' ? 'অর্ডার স্ক্রিন খোলা হয়েছে।' : 'Opened your orders.'
-    );
+    replyParts.push(lang === 'bn' ? 'অর্ডার দেখানো হচ্ছে।' : 'Showing your orders.');
     return { actions, replyParts };
   }
 
   if (/(home|বাড়ি|হোম|মূল\s*পাতা)/i.test(lower)) {
     actions.push({ type: 'navigate', view: 'home' });
-    replyParts.push(
-      lang === 'bn' ? 'হোম স্ক্রিনে ফিরে আসা হয়েছে।' : 'Back on the Home screen.'
-    );
+    replyParts.push(lang === 'bn' ? 'হোম স্ক্রিন খোলা হয়েছে।' : 'Opened Home.');
     return { actions, replyParts };
   }
 
   if (/(help|সাহায্য|হেল্প|সহায়তা)/i.test(lower)) {
     actions.push({ type: 'navigate', view: 'help' });
-    replyParts.push(
-      lang === 'bn' ? 'সাহায্য স্ক্রিন খোলা হয়েছে।' : 'Opened the Help screen.'
-    );
+    replyParts.push(lang === 'bn' ? 'সাহায্য স্ক্রিন খোলা হয়েছে।' : 'Opened Help.');
     return { actions, replyParts };
   }
 
   if (/(sell|harvest|crop|ফসল|বিক্রি)/i.test(lower)) {
-    actions.push({ type: 'navigate', view: 'add_harvest' });
-    replyParts.push(
-      lang === 'bn'
-        ? 'ফসল বিক্রির স্ক্রিন খোলা হয়েছে।'
-        : 'Opened Add Harvest screen.'
-    );
-    return { actions, replyParts };
+    const missing: ('crop' | 'kg' | 'price')[] = ['crop', 'kg', 'price'];
+    return {
+      actions: [{ type: 'navigate', view: 'add_harvest' }],
+      replyParts: [buildSellFollowUpPrompt({}, missing, lang)],
+      followUp: { kind: 'sell_crop', draft: {}, missing },
+    };
   }
 
   return { actions, replyParts };
@@ -693,52 +1490,72 @@ export function planWithLocalAgent(
     return {
       reply:
         snapshot.lang === 'bn'
-          ? 'আমি কিছু শুনতে পাইনি। আবার বলুন কী করতে চান।'
-          : 'I did not catch that. Please tell me what you would like to do.',
+          ? 'কিছু শোনা যায়নি। আবার বলুন কী করতে চান।'
+          : 'I did not catch that. Tell me what you want to do.',
       actions: [],
+      nextFollowUp: snapshot.pendingFollowUp ?? null,
+      pendingConfirmation: snapshot.pendingConfirmation ?? null,
       engine: 'local',
     };
   }
 
-  // Split compound instructions into sequential clauses
+  const confirmedOrEdited = handlePendingConfirmationTurn(cleaned, snapshot);
+  if (confirmedOrEdited) return confirmedOrEdited;
+
+  const followUpHandled = handlePendingFollowUpTurn(cleaned, snapshot);
+  if (followUpHandled) return followUpHandled;
+
   const clauses = cleaned
-    .split(/\s*(?:\band\b|\bthen\b|তারপর|এবং|এরপর|,|;)\s*/i)
+    .split(/\s*(?:\band\b|\bthen\b|তারপর|এবং|এরপর|ও\s+(?=(?:প্রস্তুত|হস্তান্তর))|,|;)\s*/i)
     .map((c) => c.trim())
     .filter(Boolean);
 
   const combinedActions: FarmerAgentAction[] = [];
   const combinedReplies: string[] = [];
+  let explicitFollowUp: PendingFollowUp | undefined;
+  let shouldOpenCamera = false;
 
   for (const clause of clauses) {
-    const { actions, replyParts } = parseSingleClause(clause, snapshot);
+    const { actions, replyParts, followUp, openCamera } = parseSingleClause(
+      clause,
+      snapshot
+    );
     combinedActions.push(...actions);
     combinedReplies.push(...replyParts);
+    if (followUp) explicitFollowUp = followUp;
+    if (openCamera) shouldOpenCamera = true;
   }
 
-  // If splitting missed a full-sentence match, try the full string once
-  if (combinedActions.length === 0 && clauses.length > 1) {
+  if (combinedActions.length === 0 && !explicitFollowUp && clauses.length > 1) {
     const full = parseSingleClause(cleaned, snapshot);
     combinedActions.push(...full.actions);
     combinedReplies.push(...full.replyParts);
+    if (full.followUp) explicitFollowUp = full.followUp;
+    if (full.openCamera) shouldOpenCamera = true;
   }
 
-  if (combinedActions.length === 0) {
+  if (combinedActions.length === 0 && !explicitFollowUp) {
     const fallback =
       snapshot.lang === 'bn'
-        ? 'আমি আপনাকে সাহায্য করতে প্রস্তুত! বলতে পারেন: "৫০ কেজি আলু বিক্রি লিস্ট করো", "সব অর্ডার গ্রহণ করো", "ক্রেট রেডি করেছি", "আজকের বাজার দর বলো", অথবা "সাপ্তাহিক আয় দেখাও"।'
-        : 'I can run any task for you! Try saying: "List 50 kg potatoes", "Accept all orders", "Mark crates ready", "Read market rates", or "Show my weekly profit".';
+        ? 'বলতে পারেন: "৫০ কেজি আলু ৪০ টাকা দরে বিক্রি করো", "অর্ডার গ্রহণ ও প্রস্তুত করো", বা "হস্তান্তর সম্পন্ন করো"।'
+        : 'Try: "Sell 50 kg potato at 40 taka", "Accept and prepare order", or "Complete handover".';
     return {
       reply: fallback,
       actions: [],
+      nextFollowUp: null,
+      pendingConfirmation: null,
       engine: 'local',
     };
   }
 
-  return {
-    reply: combinedReplies.join(' '),
-    actions: combinedActions,
-    engine: 'local',
-  };
+  return finalizeFreshPlan(
+    combinedActions,
+    combinedReplies,
+    snapshot,
+    'local',
+    explicitFollowUp,
+    shouldOpenCamera
+  );
 }
 
 function isValidAction(item: unknown): item is FarmerAgentAction {
@@ -757,6 +1574,7 @@ function isValidAction(item: unknown): item is FarmerAgentAction {
     'update_order_status',
     'mark_order_prepared',
     'complete_handover',
+    'rate_rider',
     'call_driver',
     'read_market_rates',
     'show_money',
@@ -777,25 +1595,33 @@ export async function planFarmerAgentActions(
   transcript: string,
   snapshot: FarmerAppSnapshot
 ): Promise<AgentPlan> {
+  // Always handle active confirmation/follow-up turns deterministically first
+  const confirmedOrEdited = handlePendingConfirmationTurn(transcript, snapshot);
+  if (confirmedOrEdited) return confirmedOrEdited;
+
+  const followUpHandled = handlePendingFollowUpTurn(transcript, snapshot);
+  if (followUpHandled) return followUpHandled;
+
   const apiKey = (process.env.EXPO_PUBLIC_GEMINI_API_KEY ?? '').trim();
   if (!apiKey) {
     return planWithLocalAgent(transcript, snapshot);
   }
 
-  const systemPrompt = `You are the Ankur Farmer AI Voice Agent. You control a mobile app for farmers in Bangladesh.
-Always reply concisely in ${snapshot.lang === 'bn' ? 'Bengali (বাংলা)' : 'English'} (unless the user asks to switch language, in which case reply in the requested language).
-Return ONLY valid JSON with shape: {"reply": string, "actions": FarmerAgentAction[]}.
+  const systemPrompt = `You are the Ankur Farmer AI Voice Agent. You help farmers in Bangladesh via voice.
+IMPORTANT CONVERSATIONAL SAFETY RULES:
+1. NEVER invent or guess missing crop name, kg quantity, or price per kg when the farmer wants to sell a crop. If any of crop, kg, or pricePerKg is missing from their message, return ONLY a "navigate" action to "add_harvest" (if not already there) and ask a concise follow-up question in "reply" asking ONLY for the missing detail(s).
+2. If there are multiple pending orders and the farmer does not specify which order (crop, shop, number, or "all"), ask which order they mean before acting.
+3. For any state-changing actions ("list_harvest", "update_order_status", "mark_order_prepared", "complete_handover", "remove_last_harvest", "rate_rider", "submit_dispute", "sign_out"), emit the planned actions and ask a clear full-detail confirmation question in "reply" — the app will confirm with the farmer before executing.
+4. Reply concisely in ${snapshot.lang === 'bn' ? 'Bengali (বাংলা)' : 'English'}. Return ONLY valid JSON: {"reply": string, "actions": FarmerAgentAction[]}.
 
-Available actions (you may chain multiple actions in order):
+Available actions:
 - {"type":"navigate","view":"home"|"add_harvest"|"orders"|"money"|"help","ordersTab"?: "new"|"prepare"|"handover"|"all","moneyTab"?: "order"|"week"}
-- {"type":"list_harvest","productId":"tomato"|"potato"|"onion"|"eggplant","kg":number,"pricePerKg"?:number,"hasPhoto"?:boolean}
+- {"type":"list_harvest","productId":"tomato"|"potato"|"onion"|"eggplant","cropName"?:string,"cropNameBn"?:string,"kg":number,"pricePerKg":number,"scheduleEn"?:string,"scheduleBn"?:string,"hasPhoto"?:boolean}
 - {"type":"remove_last_harvest","productId"?:"tomato"|"potato"|"onion"|"eggplant"}
-- {"type":"accept_featured_order"}
-- {"type":"decline_featured_order"}
-- {"type":"undo_featured_order"}
 - {"type":"update_order_status","status":"accepted"|"rejected"|"pending","orderId"?:string,"crop"?:"tomato"|"potato"|"onion"|"eggplant","all"?:boolean}
-- {"type":"mark_order_prepared"}
-- {"type":"complete_handover"}
+- {"type":"mark_order_prepared","orderId"?:string,"scheduleEn"?:string,"scheduleBn"?:string}
+- {"type":"complete_handover","orderId"?:string}
+- {"type":"rate_rider","rating":1..5,"comment"?:string,"orderId"?:string}
 - {"type":"call_driver"}
 - {"type":"read_market_rates","productId"?:"tomato"|"potato"|"onion"|"eggplant"}
 - {"type":"show_money","tab":"order"|"week","showDamagePhoto"?:boolean}
@@ -811,27 +1637,24 @@ ${JSON.stringify({
   lang: snapshot.lang,
   view: snapshot.view,
   ordersTab: snapshot.ordersTab,
-  moneyTab: snapshot.moneyTab,
   orderPrepared: snapshot.orderPrepared,
   handoverDone: snapshot.handoverDone,
-  disputeSubmitted: snapshot.disputeSubmitted,
   orders: snapshot.orders.map((o) => ({
     id: o.id,
     productId: o.productId,
+    crop: o.crop,
+    cropBn: o.cropBn,
     kg: o.kg,
     payout: o.payout,
     shop: o.shop,
     status: o.status,
   })),
   listedHarvestsCount: snapshot.listedHarvests.length,
-  marketPrices: FARM_PRODUCTS.map((p) => ({
-    id: p.id,
-    name: p.name,
-    pricePerKg: p.pricePerKg,
+  catalogCrops: BUYER_PRODUCE_CATALOG.map((c) => ({
+    name: c.name,
+    nameBn: c.nameBn,
+    productId: c.productId,
   })),
-  acceptedTotalEarnings: snapshot.orders
-    .filter((o) => o.status === 'accepted')
-    .reduce((sum, o) => sum + o.payout, 0),
 })}`;
 
   try {
@@ -880,11 +1703,73 @@ ${JSON.stringify({
     const reply =
       typeof parsed.reply === 'string' && parsed.reply.trim()
         ? parsed.reply.trim()
-        : planWithLocalAgent(transcript, snapshot).reply;
+        : '';
 
+    // Verify Gemini did not invent kg/pricePerKg absent from the transcript
+    const sellIdx = validActions.findIndex((a) => a.type === 'list_harvest');
+    if (sellIdx !== -1) {
+      const sellAct = validActions[sellIdx] as Extract<
+        FarmerAgentAction,
+        { type: 'list_harvest' }
+      >;
+      const parsedNums = parseHarvestNumbers(transcript);
+      const draft: SellCropDraft = {
+        productId: sellAct.productId,
+        cropName: sellAct.cropName,
+        cropNameBn: sellAct.cropNameBn,
+        kg: parsedNums.kg ?? (sellAct.kg > 0 ? sellAct.kg : undefined),
+        pricePerKg: parsedNums.pricePerKg,
+        scheduleEn: sellAct.scheduleEn,
+        scheduleBn: sellAct.scheduleBn,
+        hasPhoto: sellAct.hasPhoto,
+      };
+      const missing = getSellMissing(draft);
+      if (missing.length > 0) {
+        return {
+          reply: buildSellFollowUpPrompt(draft, missing, snapshot.lang),
+          actions: [{ type: 'navigate', view: 'add_harvest' }],
+          nextFollowUp: { kind: 'sell_crop', draft, missing },
+          pendingConfirmation: null,
+          engine: 'gemini',
+        };
+      }
+      if (!draft.hasPhoto && !draft.photoUri) {
+        return {
+          reply: buildSellCameraPrompt(draft, snapshot.lang),
+          actions: [{ type: 'navigate', view: 'add_harvest' }],
+          openCamera: true,
+          nextFollowUp: { kind: 'capture_photo', draft },
+          pendingConfirmation: null,
+          engine: 'gemini',
+        };
+      }
+    }
+
+    if (validActions.length === 0 && !reply) {
+      return planWithLocalAgent(transcript, snapshot);
+    }
+
+    const mutating = validActions.filter(isMutatingAction);
+    const nonMutating = validActions.filter((a) => !isMutatingAction(a));
+    if (mutating.length > 0) {
+      const summary = buildConfirmationSummary(mutating, snapshot);
+      return {
+        reply: summary,
+        actions: nonMutating,
+        nextFollowUp: null,
+        pendingConfirmation: { summary, actions: mutating },
+        engine: 'gemini',
+      };
+    }
+
+    // If Gemini only returned a follow-up question for sell_crop without actions, preserve sell_crop follow-up state if relevant
+    const localProbe = planWithLocalAgent(transcript, snapshot);
     return {
-      reply,
-      actions: validActions,
+      reply: reply || localProbe.reply,
+      actions: nonMutating,
+      nextFollowUp: localProbe.nextFollowUp ?? null,
+      pendingConfirmation: null,
+      openCamera: localProbe.openCamera,
       engine: 'gemini',
     };
   } catch {

@@ -9,6 +9,7 @@ type BottomNavProps = {
   lang: Language;
   pendingCount: number;
   listening: boolean;
+  hideVoiceBar?: boolean;
   onNavigate: (screen: Screen) => void;
   onVoicePress: () => void;
 };
@@ -18,6 +19,7 @@ export function BottomNav({
   lang,
   pendingCount,
   listening,
+  hideVoiceBar = false,
   onNavigate,
   onVoicePress,
 }: BottomNavProps) {
@@ -34,26 +36,27 @@ export function BottomNav({
 
   return (
     <View style={styles.outerWrap}>
-      {/* Persistent Dark-Green Voice Bar matching screenshots 06-08 */}
-      <View style={styles.voiceBarWrap}>
-        <TouchableOpacity
-          activeOpacity={0.86}
-          style={[styles.voiceBar, listening && styles.voiceBarActive]}
-          onPress={onVoicePress}
-        >
-          <View style={styles.micBadge}>
-            <Mic color={COLORS.white} size={20} strokeWidth={2.2} />
-          </View>
-          <View style={styles.voiceTextCol}>
-            <Text style={styles.voiceTitle}>
-              {listening ? vb.listeningTitle : vb.title}
-            </Text>
-            <Text style={styles.voiceSub}>
-              {listening ? vb.listeningSub : vb.subtitle}
-            </Text>
-          </View>
-        </TouchableOpacity>
-      </View>
+      {!hideVoiceBar ? (
+        <View style={styles.voiceBarWrap}>
+          <TouchableOpacity
+            activeOpacity={0.86}
+            style={[styles.voiceBar, listening && styles.voiceBarActive]}
+            onPress={onVoicePress}
+          >
+            <View style={styles.micBadge}>
+              <Mic color={COLORS.white} size={20} strokeWidth={2.2} />
+            </View>
+            <View style={styles.voiceTextCol}>
+              <Text style={styles.voiceTitle}>
+                {listening ? vb.listeningTitle : vb.title}
+              </Text>
+              <Text style={styles.voiceSub}>
+                {listening ? vb.listeningSub : vb.subtitle}
+              </Text>
+            </View>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       {/* 4-Tab Navigation with Soft Sage Active Pill */}
       <View style={styles.bar}>

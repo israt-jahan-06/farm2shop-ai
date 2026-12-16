@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Linking,
@@ -13,6 +13,7 @@ import {
   COLORS,
   completeFarmerHandover,
   createHarvestListing,
+  deleteHarvestListing,
   FARM_PRODUCTS,
   fetchFarmerOrders,
   fetchHarvests,
@@ -36,6 +37,8 @@ import {
   useRoleAuth,
 } from '@krishi/shared';
 import {
+  buildExecutedReply,
+  buildSellPhotoConfirmationPlan,
   describeAction,
   planFarmerAgentActions,
 } from './src/agent/farmerAgentPlanner';
@@ -44,6 +47,8 @@ import {
   ExecutedActionRecord,
   FarmerAgentAction,
   MoneyTab,
+  PendingConfirmation,
+  PendingFollowUp,
 } from './src/agent/types';
 import { useVoiceCapture } from './src/agent/useVoiceCapture';
 import { BottomNav } from './src/components/BottomNav';
@@ -86,6 +91,20 @@ export default function App() {
   const [agentVisible, setAgentVisible] = useState(false);
   const [agentProcessing, setAgentProcessing] = useState(false);
   const [agentHistory, setAgentHistory] = useState<AgentTurn[]>([]);
+  const [pendingFollowUp, setPendingFollowUp] = useState<PendingFollowUp | null>(
+    null
+  );
+  const [pendingConfirmation, setPendingConfirmation] =
+    useState<PendingConfirmation | null>(null);
+  const [agentCameraOpen, setAgentCameraOpen] = useState(false);
+  const [cameraCaptureSignal, setCameraCaptureSignal] = useState(0);
+
+  const agentVisibleRef = useRef(agentVisible);
+  const startVoiceRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    agentVisibleRef.current = agentVisible;
+  }, [agentVisible]);
 
   const t = TRANSLATIONS[lang];
   const fCopy = FARMER_COPY[lang];
@@ -172,11 +191,18 @@ export default function App() {
   }, []);
 
   const speak = useCallback(
-    (text: string, speechLang: Language = lang) => {
+    (text: string, speechLang: Language = lang, autoListen = false) => {
       setCaption(text);
       speakText(text, speechLang, {
         onStart: () => setIsSpeaking(true),
-        onDone: () => setIsSpeaking(false),
+        onDone: () => {
+          setIsSpeaking(false);
+          if (autoListen) {
+            setTimeout(() => {
+              startVoiceRef.current();
+            }, 260);
+          }
+        },
         onError: () => setIsSpeaking(false),
       });
     },
@@ -283,8 +309,13 @@ export default function App() {
   };
 
   const executeAgentAction = useCallback(
-    (action: FarmerAgentAction, effectiveLang: Language): ExecutedActionRecord => {
+    (
+      action: FarmerAgentAction,
+      effectiveLang: Language,
+      workingOrders: Order[]
+    ): { record: ExecutedActionRecord; nextOrders: Order[] } => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      let nextOrders = workingOrders;
 
       switch (action.type) {
         case 'navigate':
@@ -302,18 +333,25 @@ export default function App() {
             action.pricePerKg && action.pricePerKg > 0
               ? Math.round(action.pricePerKg)
               : prod.pricePerKg;
+          const cropEn = action.cropName?.trim() || prod.name;
+          const cropBn = action.cropNameBn?.trim() || cropEn || prod.nameBn;
+          const scheduleNoteEn = action.scheduleEn ? ` • ${action.scheduleEn}` : '';
+          const scheduleNoteBn = action.scheduleBn ? ` • ${action.scheduleBn}` : '';
+
           const newHarvest: ListedHarvest = {
             id: `voice-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             productId: prod.id,
-            crop: prod.name,
-            cropBn: prod.nameBn,
+            crop: cropEn,
+            cropBn,
             kg,
             pricePerKg,
-            quote: `“I have ${kg} kg of ${prod.name.toLowerCase()}”`,
-            quoteBn: `“${formatFarmerNumber(kg, 'bn')} কেজি ${prod.nameBn} আছে”`,
-            hasPhoto: Boolean(action.hasPhoto),
+            quote: `${kg} kg ${cropEn}${scheduleNoteEn}`,
+            quoteBn: `${formatFarmerNumber(kg, 'bn')} কেজি ${cropBn}${scheduleNoteBn}`,
+            hasPhoto: Boolean(action.hasPhoto || action.photoUri),
+            photoUri: action.photoUri,
             listedAt: new Date().toISOString(),
           };
+          setAgentCameraOpen(false);
           setListedHarvests((prev) => [newHarvest, ...prev]);
           void createHarvestListing({
             id: newHarvest.id,
@@ -329,23 +367,28 @@ export default function App() {
           break;
         }
 
-        case 'remove_last_harvest':
-          setListedHarvests((prev) => {
-            if (prev.length === 0) return prev;
-            if (!action.productId) return prev.slice(1);
-            const idx = prev.findIndex((h) => h.productId === action.productId);
-            if (idx === -1) return prev.slice(1);
-            return [...prev.slice(0, idx), ...prev.slice(idx + 1)];
-          });
+        case 'remove_last_harvest': {
+          const targetHarvest = action.productId
+            ? listedHarvests.find((h) => h.productId === action.productId) ??
+              listedHarvests[0]
+            : listedHarvests[0];
+          if (targetHarvest) {
+            setListedHarvests((prev) =>
+              prev.filter((h) => h.id !== targetHarvest.id)
+            );
+            void deleteHarvestListing(targetHarvest.id);
+          }
           setView('home');
           break;
+        }
 
         case 'accept_featured_order': {
-          const target = orders.find((o) => o.status === 'pending');
+          const target = workingOrders.find((o) => o.status === 'pending');
           if (target) {
-            setOrders((prev) =>
-              prev.map((o) => (o.id === target.id ? { ...o, status: 'accepted' } : o))
+            nextOrders = workingOrders.map((o) =>
+              o.id === target.id ? { ...o, status: 'accepted' } : o
             );
+            setOrders(nextOrders);
             void updateFarmerOrderStatus(target.id, 'accepted', target);
           }
           setOrdersTab('prepare');
@@ -354,11 +397,12 @@ export default function App() {
         }
 
         case 'decline_featured_order': {
-          const target = orders.find((o) => o.status === 'pending');
+          const target = workingOrders.find((o) => o.status === 'pending');
           if (target) {
-            setOrders((prev) =>
-              prev.map((o) => (o.id === target.id ? { ...o, status: 'rejected' } : o))
+            nextOrders = workingOrders.map((o) =>
+              o.id === target.id ? { ...o, status: 'rejected' } : o
             );
+            setOrders(nextOrders);
             void updateFarmerOrderStatus(target.id, 'rejected', target);
           }
           setOrdersTab('new');
@@ -367,11 +411,12 @@ export default function App() {
         }
 
         case 'undo_featured_order': {
-          const target = orders.find((o) => o.status !== 'pending');
+          const target = workingOrders.find((o) => o.status !== 'pending');
           if (target) {
-            setOrders((prev) =>
-              prev.map((o) => (o.id === target.id ? { ...o, status: 'pending' } : o))
+            nextOrders = workingOrders.map((o) =>
+              o.id === target.id ? { ...o, status: 'pending' } : o
             );
+            setOrders(nextOrders);
             void updateFarmerOrderStatus(target.id, 'pending', target);
           }
           setOrdersTab('new');
@@ -380,46 +425,57 @@ export default function App() {
         }
 
         case 'update_order_status': {
-          const matchedOrders = orders.filter((order) => {
-            if (action.all) return true;
-            if (action.orderId && order.id === action.orderId) return true;
-            if (action.crop && order.productId === action.crop) return true;
-            return false;
-          });
-          setOrders((prev) =>
-            prev.map((order) => {
-              const matches =
-                action.all ||
+          const matchesTarget = (order: Order) =>
+            Boolean(
+              action.all ||
                 (action.orderId && order.id === action.orderId) ||
-                (action.crop && order.productId === action.crop);
-              return matches ? { ...order, status: action.status } : order;
-            })
+                (action.crop && order.productId === action.crop)
+            );
+          const matchedOrders = workingOrders.filter(matchesTarget);
+          nextOrders = workingOrders.map((order) =>
+            matchesTarget(order) ? { ...order, status: action.status } : order
           );
+          setOrders(nextOrders);
           for (const target of matchedOrders) {
             void updateFarmerOrderStatus(target.id, action.status, target);
           }
-          setOrdersTab('all');
+          setOrdersTab(action.status === 'accepted' ? 'prepare' : 'all');
           setView('orders');
           break;
         }
 
         case 'mark_order_prepared': {
-          const hasAccepted = orders.some((o) => o.status === 'accepted');
-          if (!hasAccepted) {
-            const firstPending = orders.find((o) => o.status === 'pending');
-            if (firstPending) {
-              setOrders((prev) =>
-                prev.map((o) =>
-                  o.id === firstPending.id ? { ...o, status: 'accepted' } : o
-                )
-              );
-              void updateFarmerOrderStatus(
-                firstPending.id,
-                'accepted',
-                firstPending
-              );
-            }
+          let target =
+            (action.orderId
+              ? workingOrders.find((o) => o.id === action.orderId)
+              : undefined) ??
+            workingOrders.find((o) => o.status === 'accepted') ??
+            workingOrders.find((o) => o.status === 'pending');
+
+          if (target && target.status !== 'accepted') {
+            nextOrders = workingOrders.map((o) =>
+              o.id === target!.id ? { ...o, status: 'accepted' } : o
+            );
+            setOrders(nextOrders);
+            void updateFarmerOrderStatus(target.id, 'accepted', target);
+            target = { ...target, status: 'accepted' };
           }
+
+          if (target && action.scheduleEn && action.scheduleBn) {
+            nextOrders = nextOrders.map((o) =>
+              o.id === target!.id
+                ? { ...o, time: action.scheduleEn!, timeBn: action.scheduleBn! }
+                : o
+            );
+            setOrders(nextOrders);
+            void updateOrderSchedule(
+              'farmer',
+              target.id,
+              action.scheduleEn,
+              action.scheduleBn
+            );
+          }
+
           setOrderPrepared(true);
           setOrdersTab('handover');
           setView('orders');
@@ -428,15 +484,18 @@ export default function App() {
 
         case 'complete_handover': {
           const activeOrder =
-            orders.find((o) => o.status === 'accepted') ??
-            orders.find((o) => o.status === 'pending');
+            (action.orderId
+              ? workingOrders.find((o) => o.id === action.orderId)
+              : undefined) ??
+            workingOrders.find((o) => o.status === 'accepted') ??
+            workingOrders.find((o) => o.status === 'pending');
+
           if (activeOrder) {
             if (activeOrder.status !== 'accepted') {
-              setOrders((prev) =>
-                prev.map((o) =>
-                  o.id === activeOrder.id ? { ...o, status: 'accepted' } : o
-                )
+              nextOrders = workingOrders.map((o) =>
+                o.id === activeOrder.id ? { ...o, status: 'accepted' } : o
               );
+              setOrders(nextOrders);
               void updateFarmerOrderStatus(
                 activeOrder.id,
                 'accepted',
@@ -457,6 +516,29 @@ export default function App() {
           }
           setOrderPrepared(true);
           setHandoverDone(true);
+          setOrdersTab('handover');
+          setView('orders');
+          break;
+        }
+
+        case 'rate_rider': {
+          const targetOrder =
+            (action.orderId
+              ? workingOrders.find((o) => o.id === action.orderId)
+              : undefined) ??
+            workingOrders.find((o) => o.status === 'accepted') ??
+            workingOrders[0];
+          if (targetOrder) {
+            void submitReview('farmer', {
+              orderId: targetOrder.id,
+              reviewerRole: 'farmer',
+              reviewerName: farmerName,
+              targetRole: 'rider',
+              targetName: 'Rider',
+              rating: action.rating,
+              comment: action.comment ?? '',
+            });
+          }
           setOrdersTab('handover');
           setView('orders');
           break;
@@ -505,13 +587,37 @@ export default function App() {
       }
 
       return {
-        id,
-        label: describeAction(action, effectiveLang),
-        action,
-        success: true,
+        record: {
+          id,
+          label: describeAction(action, effectiveLang),
+          action,
+          success: true,
+        },
+        nextOrders,
       };
     },
-    [auth, farmerName, orders, stopSpeech]
+    [auth, farmerName, listedHarvests, stopSpeech]
+  );
+
+  const runActionsSequentially = useCallback(
+    async (actions: FarmerAgentAction[], effectiveLang: Language) => {
+      const executedRecords: ExecutedActionRecord[] = [];
+      let workingOrders = orders;
+      for (let i = 0; i < actions.length; i += 1) {
+        if (i > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 420));
+        }
+        const result = executeAgentAction(
+          actions[i],
+          effectiveLang,
+          workingOrders
+        );
+        executedRecords.push(result.record);
+        workingOrders = result.nextOrders;
+      }
+      return executedRecords;
+    },
+    [executeAgentAction, orders]
   );
 
   const handleAgentCommand = useCallback(
@@ -531,6 +637,8 @@ export default function App() {
           orderPrepared,
           handoverDone,
           disputeSubmitted,
+          pendingFollowUp,
+          pendingConfirmation,
           orders,
           listedHarvests,
         };
@@ -544,9 +652,21 @@ export default function App() {
           }
         }
 
-        const executedRecords = plan.actions.map((act) =>
-          executeAgentAction(act, replyLang)
+        const executedRecords = await runActionsSequentially(
+          plan.actions,
+          replyLang
         );
+
+        setPendingFollowUp(plan.nextFollowUp ?? null);
+        setPendingConfirmation(plan.pendingConfirmation ?? null);
+        if (plan.openCamera) {
+          setAgentCameraOpen(true);
+        } else if (plan.nextFollowUp?.kind !== 'capture_photo') {
+          setAgentCameraOpen(false);
+        }
+        if (plan.triggerCameraCapture) {
+          setCameraCaptureSignal((n) => n + 1);
+        }
 
         const turn: AgentTurn = {
           id: `turn-${Date.now()}`,
@@ -558,14 +678,16 @@ export default function App() {
         };
 
         setAgentHistory((prev) => [turn, ...prev].slice(0, 12));
-        speak(plan.reply, replyLang);
+        const shouldAutoListen = Boolean(
+          plan.pendingConfirmation || plan.nextFollowUp
+        );
+        speak(plan.reply, replyLang, shouldAutoListen);
       } finally {
         setAgentProcessing(false);
       }
     },
     [
       disputeSubmitted,
-      executeAgentAction,
       farmerName,
       handoverDone,
       lang,
@@ -574,15 +696,177 @@ export default function App() {
       orderPrepared,
       orders,
       ordersTab,
+      pendingConfirmation,
+      pendingFollowUp,
+      runActionsSequentially,
       speak,
       stopSpeech,
       view,
     ]
   );
 
+  const handleAgentCameraCaptured = useCallback(
+    (photoUri: string) => {
+      setAgentCameraOpen(false);
+      if (pendingFollowUp?.kind !== 'capture_photo') return;
+      const snapshot = {
+        lang,
+        farmerName,
+        view,
+        ordersTab,
+        moneyTab,
+        orderPrepared,
+        handoverDone,
+        disputeSubmitted,
+        pendingFollowUp,
+        pendingConfirmation,
+        orders,
+        listedHarvests,
+      };
+      const nextPlan = buildSellPhotoConfirmationPlan(
+        pendingFollowUp.draft,
+        photoUri,
+        snapshot
+      );
+      setPendingFollowUp(null);
+      setPendingConfirmation(nextPlan.pendingConfirmation ?? null);
+      const turn: AgentTurn = {
+        id: `turn-${Date.now()}`,
+        transcript: lang === 'bn' ? 'ফসলের ছবি তোলা হয়েছে' : 'Product photo captured',
+        reply: nextPlan.reply,
+        actions: [],
+        engine: 'local',
+        timestamp: new Date().toISOString(),
+      };
+      setAgentHistory((prev) => [turn, ...prev].slice(0, 12));
+      speak(nextPlan.reply, lang, true);
+    },
+    [
+      disputeSubmitted,
+      farmerName,
+      handoverDone,
+      lang,
+      listedHarvests,
+      moneyTab,
+      orderPrepared,
+      orders,
+      ordersTab,
+      pendingConfirmation,
+      pendingFollowUp,
+      speak,
+      view,
+    ]
+  );
+
+  const handleAgentCameraSkipped = useCallback(() => {
+    setAgentCameraOpen(false);
+    if (pendingFollowUp?.kind !== 'capture_photo') return;
+    const snapshot = {
+      lang,
+      farmerName,
+      view,
+      ordersTab,
+      moneyTab,
+      orderPrepared,
+      handoverDone,
+      disputeSubmitted,
+      pendingFollowUp,
+      pendingConfirmation,
+      orders,
+      listedHarvests,
+    };
+    const nextPlan = buildSellPhotoConfirmationPlan(
+      pendingFollowUp.draft,
+      undefined,
+      snapshot
+    );
+    setPendingFollowUp(null);
+    setPendingConfirmation(nextPlan.pendingConfirmation ?? null);
+    const turn: AgentTurn = {
+      id: `turn-${Date.now()}`,
+      transcript: lang === 'bn' ? 'ছবি ছাড়া এগিয়ে যাও' : 'Skip photo',
+      reply: nextPlan.reply,
+      actions: [],
+      engine: 'local',
+      timestamp: new Date().toISOString(),
+    };
+    setAgentHistory((prev) => [turn, ...prev].slice(0, 12));
+    speak(nextPlan.reply, lang, true);
+  }, [
+    disputeSubmitted,
+    farmerName,
+    handoverDone,
+    lang,
+    listedHarvests,
+    moneyTab,
+    orderPrepared,
+    orders,
+    ordersTab,
+    pendingConfirmation,
+    pendingFollowUp,
+    speak,
+    view,
+  ]);
+
+  const handleConfirmPending = useCallback(async () => {
+    if (!pendingConfirmation || agentProcessing) return;
+    stopSpeech();
+    setAgentProcessing(true);
+    try {
+      const actionsToRun = pendingConfirmation.actions;
+      const executedRecords = await runActionsSequentially(actionsToRun, lang);
+      const reply = buildExecutedReply(actionsToRun, lang);
+      setPendingConfirmation(null);
+      setPendingFollowUp(null);
+
+      const turn: AgentTurn = {
+        id: `turn-${Date.now()}`,
+        transcript: lang === 'bn' ? 'হ্যাঁ, নিশ্চিত' : 'Yes, confirm',
+        reply,
+        actions: executedRecords,
+        engine: 'local',
+        timestamp: new Date().toISOString(),
+      };
+      setAgentHistory((prev) => [turn, ...prev].slice(0, 12));
+      speak(reply, lang);
+    } finally {
+      setAgentProcessing(false);
+    }
+  }, [agentProcessing, lang, pendingConfirmation, runActionsSequentially, speak, stopSpeech]);
+
+  const handleCancelPending = useCallback(() => {
+    stopSpeech();
+    const reply =
+      lang === 'bn' ? 'ঠিক আছে, কাজটি বাতিল করা হয়েছে।' : 'Okay, cancelled.';
+    setPendingConfirmation(null);
+    setPendingFollowUp(null);
+    const turn: AgentTurn = {
+      id: `turn-${Date.now()}`,
+      transcript: lang === 'bn' ? 'বাতিল' : 'Cancel',
+      reply,
+      actions: [],
+      engine: 'local',
+      timestamp: new Date().toISOString(),
+    };
+    setAgentHistory((prev) => [turn, ...prev].slice(0, 12));
+    speak(reply, lang);
+  }, [lang, speak, stopSpeech]);
+
   const voice = useVoiceCapture(lang, (transcript) => {
     void handleAgentCommand(transcript);
   });
+
+  useEffect(() => {
+    startVoiceRef.current = () => {
+      if (
+        agentVisibleRef.current &&
+        voice.isSpeechSupported &&
+        !voice.isListening
+      ) {
+        voice.startListening();
+      }
+    };
+  }, [voice]);
 
   const handleVoicePress = () => {
     stopSpeech();
@@ -608,6 +892,9 @@ export default function App() {
   const handleCloseAgent = () => {
     voice.stopListening();
     voice.clearVoiceError();
+    setPendingFollowUp(null);
+    setPendingConfirmation(null);
+    setAgentCameraOpen(false);
     setAgentVisible(false);
   };
 
@@ -679,6 +966,21 @@ export default function App() {
           <AddHarvestScreen
             lang={lang}
             isSpeaking={isSpeaking}
+            agentDraft={
+              pendingFollowUp?.kind === 'sell_crop' ||
+              pendingFollowUp?.kind === 'capture_photo'
+                ? pendingFollowUp.draft
+                : pendingConfirmation?.actions.find((a) => a.type === 'list_harvest')
+                  ? (pendingConfirmation.actions.find(
+                      (a) => a.type === 'list_harvest'
+                    ) as Extract<FarmerAgentAction, { type: 'list_harvest' }>)
+                  : null
+            }
+            cameraOpen={agentCameraOpen}
+            cameraCaptureSignal={cameraCaptureSignal}
+            onCameraCaptured={handleAgentCameraCaptured}
+            onCameraSkipped={handleAgentCameraSkipped}
+            onCameraClose={() => setAgentCameraOpen(false)}
             onChangeLang={handleChangeLang}
             onBack={() => setView('home')}
             onSpeak={handleToggleSpeak}
@@ -744,15 +1046,6 @@ export default function App() {
         )}
       </View>
 
-      <BottomNav
-        activeScreen={activeNavScreen}
-        lang={lang}
-        pendingCount={pendingCount}
-        listening={voice.isListening || agentProcessing}
-        onNavigate={handleNavigateTab}
-        onVoicePress={handleVoicePress}
-      />
-
       <VoiceAgentModal
         visible={agentVisible}
         lang={lang}
@@ -762,10 +1055,24 @@ export default function App() {
         liveTranscript={voice.liveTranscript}
         voiceError={voice.voiceError}
         history={agentHistory}
+        pendingConfirmation={pendingConfirmation}
+        awaitingFollowUp={Boolean(pendingFollowUp)}
         onClose={handleCloseAgent}
         onToggleListening={handleToggleAgentMic}
         onSubmitCommand={(text) => void handleAgentCommand(text)}
+        onConfirmPending={() => void handleConfirmPending()}
+        onCancelPending={handleCancelPending}
         onSpeak={handleToggleSpeak}
+      />
+
+      <BottomNav
+        activeScreen={activeNavScreen}
+        lang={lang}
+        pendingCount={pendingCount}
+        listening={voice.isListening || agentProcessing}
+        hideVoiceBar={agentVisible}
+        onNavigate={handleNavigateTab}
+        onVoicePress={handleVoicePress}
       />
     </SafeAreaView>
   );

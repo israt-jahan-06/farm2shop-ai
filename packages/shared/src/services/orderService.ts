@@ -357,6 +357,12 @@ export async function createHarvestListing(
   if (error) throw error;
 }
 
+export async function deleteHarvestListing(harvestId: string): Promise<void> {
+  const client = requireSupabase('farmer');
+  const { error } = await client.from('harvests').delete().eq('id', harvestId);
+  if (error) throw error;
+}
+
 export async function fetchBuyerOrders(): Promise<BuyerOrder[]> {
   const client = requireSupabase('buyer');
   const { data, error } = await client

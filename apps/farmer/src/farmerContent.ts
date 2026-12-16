@@ -45,6 +45,7 @@ export type HarvestDraft = {
 
 export type ListedHarvest = HarvestDraft & {
   hasPhoto: boolean;
+  photoUri?: string;
   listedAt: string;
 };
 
