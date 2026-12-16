@@ -9,17 +9,30 @@ import {
   Text,
   View,
 } from 'react-native';
-import * as Speech from 'expo-speech';
 import {
   COLORS,
+  completeFarmerHandover,
+  createHarvestListing,
   FARM_PRODUCTS,
-  INITIAL_ORDERS,
+  fetchFarmerOrders,
+  fetchHarvests,
+  fetchReviews,
+  HarvestListing,
   Language,
   Order,
+  OrderReview,
   OrderStatus,
+  ScheduleSelection,
   Screen,
+  speakText,
+  stopListening,
+  stopSpeaking,
+  submitReview,
+  subscribeToTableChanges,
   SUPPORT_PHONE,
   TRANSLATIONS,
+  updateFarmerOrderStatus,
+  updateOrderSchedule,
   useRoleAuth,
 } from '@krishi/shared';
 import {
@@ -61,9 +74,8 @@ export default function App() {
   const [disputeSubmitted, setDisputeSubmitted] = useState(false);
   const [listedHarvests, setListedHarvests] = useState<ListedHarvest[]>([]);
 
-  const [orders, setOrders] = useState<Order[]>(INITIAL_ORDERS);
-  const [featuredOrderStatus, setFeaturedOrderStatus] =
-    useState<OrderStatus>('pending');
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [reviews, setReviews] = useState<OrderReview[]>([]);
   const [orderPrepared, setOrderPrepared] = useState(false);
   const [handoverDone, setHandoverDone] = useState(false);
 
@@ -81,31 +93,90 @@ export default function App() {
     auth.profile?.fullName ||
     auth.user?.email?.split('@')[0] ||
     fCopy.home.defaultFarmerName;
-  const pendingCount =
-    orders.filter((o) => o.status === 'pending').length +
-    (featuredOrderStatus === 'pending' ? 1 : 0);
+  const pendingCount = orders.filter((o) => o.status === 'pending').length;
 
   useEffect(() => {
-    return () => {
-      Speech.stop();
+    if (auth.status !== 'authenticated') {
+      return;
+    }
+
+    let active = true;
+    const loadOrders = () => {
+      fetchFarmerOrders()
+        .then((rows) => {
+          if (active) setOrders(rows);
+        })
+        .catch(() => {
+          // Keep existing state on transient network error
+        });
     };
-  }, []);
+
+    const loadHarvests = () => {
+      fetchHarvests('farmer')
+        .then((rows: HarvestListing[]) => {
+          if (!active) return;
+          setListedHarvests(
+            rows.map((h) => ({
+              id: h.id,
+              productId: h.productId,
+              crop: h.crop,
+              cropBn: h.cropBn,
+              kg: h.kg,
+              pricePerKg: h.pricePerKg,
+              quote: `${h.kg} kg ${h.crop}`,
+              quoteBn: `${formatFarmerNumber(h.kg, 'bn')} কেজি ${h.cropBn}`,
+              hasPhoto: false,
+              listedAt: h.createdAt ?? new Date().toISOString(),
+            }))
+          );
+        })
+        .catch(() => {
+          // Keep existing state on transient network error
+        });
+    };
+
+    const loadReviews = () => {
+      fetchReviews('farmer', 'farmer')
+        .then((rows) => {
+          if (active) setReviews(rows);
+        })
+        .catch(() => {
+          // Keep existing state on transient network error
+        });
+    };
+
+    loadOrders();
+    loadHarvests();
+    loadReviews();
+    const unsubOrders = subscribeToTableChanges('orders', loadOrders, 'farmer');
+    const unsubHarvests = subscribeToTableChanges(
+      'harvests',
+      loadHarvests,
+      'farmer'
+    );
+    const unsubReviews = subscribeToTableChanges('reviews', loadReviews, 'farmer');
+
+    return () => {
+      active = false;
+      unsubOrders();
+      unsubHarvests();
+      unsubReviews();
+      stopListening();
+      stopSpeaking();
+    };
+  }, [auth.status]);
 
   const stopSpeech = useCallback(() => {
-    Speech.stop();
+    stopSpeaking();
     setIsSpeaking(false);
   }, []);
 
   const speak = useCallback(
     (text: string, speechLang: Language = lang) => {
       setCaption(text);
-      Speech.stop();
-      setIsSpeaking(true);
-      Speech.speak(text, {
-        language: speechLang === 'bn' ? 'bn-BD' : 'en-US',
-        rate: 0.92,
+      speakText(text, speechLang, {
+        onStart: () => setIsSpeaking(true),
         onDone: () => setIsSpeaking(false),
-        onStopped: () => setIsSpeaking(false),
         onError: () => setIsSpeaking(false),
       });
     },
@@ -138,40 +209,70 @@ export default function App() {
 
   const handleConfirmHarvest = (harvest: ListedHarvest) => {
     setListedHarvests((prev) => [harvest, ...prev]);
+    void createHarvestListing({
+      id: harvest.id,
+      productId: harvest.productId,
+      crop: harvest.crop,
+      cropBn: harvest.cropBn,
+      kg: harvest.kg,
+      pricePerKg: harvest.pricePerKg,
+      farmerName,
+      farmerNameBn: farmerName,
+    });
     const kgStr = formatFarmerNumber(harvest.kg, lang);
     const cropStr = lang === 'bn' ? harvest.cropBn : harvest.crop;
     speak(fCopy.addHarvest.confirmedSpeech(kgStr, cropStr));
     setView('home');
   };
 
-  const handleAcceptFeatured = () => {
-    setFeaturedOrderStatus('accepted');
-    speak(fCopy.newOrder.acceptedSpeech);
-    setOrdersTab('prepare');
-  };
-
-  const handleDeclineFeatured = () => {
-    setFeaturedOrderStatus('rejected');
-    speak(fCopy.newOrder.declinedSpeech);
-  };
-
-  const handleUndoFeatured = () => {
-    setFeaturedOrderStatus('pending');
-  };
-
-  const handleMarkPrepared = () => {
+  const handleMarkPrepared = (order?: Order, schedule?: ScheduleSelection) => {
     setOrderPrepared(true);
+    if (order && schedule) {
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === order.id ? { ...o, time: schedule.en, timeBn: schedule.bn } : o
+        )
+      );
+      void updateOrderSchedule('farmer', order.id, schedule.en, schedule.bn);
+    }
     speak(fCopy.prepare.readySpeech);
     setOrdersTab('handover');
   };
 
-  const handleCompleteHandover = () => {
+  const handleCompleteHandover = (order: Order) => {
     setHandoverDone(true);
     speak(fCopy.handover.doneSpeech);
+    void completeFarmerHandover(order).then(({ lotCode, qrPayload, handedOverAt }) => {
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === order.id
+            ? { ...o, lotCode, qrPayload, farmerHandedOverAt: handedOverAt }
+            : o
+        )
+      );
+    });
+  };
+
+  const handleSubmitRiderReview = async (
+    order: Order,
+    rating: number,
+    comment: string
+  ) => {
+    await submitReview('farmer', {
+      orderId: order.id,
+      reviewerRole: 'farmer',
+      reviewerName: farmerName,
+      targetRole: 'rider',
+      targetName: 'Rider',
+      rating,
+      comment,
+    });
   };
 
   const updateOrder = (id: string, status: OrderStatus) => {
+    const targetOrder = orders.find((o) => o.id === id);
     setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, status } : o)));
+    void updateFarmerOrderStatus(id, status, targetOrder);
     if (status === 'accepted') {
       speak(t.voice.orderConfirmed);
     } else if (status === 'rejected') {
@@ -214,6 +315,16 @@ export default function App() {
             listedAt: new Date().toISOString(),
           };
           setListedHarvests((prev) => [newHarvest, ...prev]);
+          void createHarvestListing({
+            id: newHarvest.id,
+            productId: newHarvest.productId,
+            crop: newHarvest.crop,
+            cropBn: newHarvest.cropBn,
+            kg: newHarvest.kg,
+            pricePerKg: newHarvest.pricePerKg,
+            farmerName,
+            farmerNameBn: farmerName,
+          });
           setView('home');
           break;
         }
@@ -229,55 +340,127 @@ export default function App() {
           setView('home');
           break;
 
-        case 'accept_featured_order':
-          setFeaturedOrderStatus('accepted');
+        case 'accept_featured_order': {
+          const target = orders.find((o) => o.status === 'pending');
+          if (target) {
+            setOrders((prev) =>
+              prev.map((o) => (o.id === target.id ? { ...o, status: 'accepted' } : o))
+            );
+            void updateFarmerOrderStatus(target.id, 'accepted', target);
+          }
           setOrdersTab('prepare');
           setView('orders');
           break;
+        }
 
-        case 'decline_featured_order':
-          setFeaturedOrderStatus('rejected');
+        case 'decline_featured_order': {
+          const target = orders.find((o) => o.status === 'pending');
+          if (target) {
+            setOrders((prev) =>
+              prev.map((o) => (o.id === target.id ? { ...o, status: 'rejected' } : o))
+            );
+            void updateFarmerOrderStatus(target.id, 'rejected', target);
+          }
           setOrdersTab('new');
           setView('orders');
           break;
+        }
 
-        case 'undo_featured_order':
-          setFeaturedOrderStatus('pending');
+        case 'undo_featured_order': {
+          const target = orders.find((o) => o.status !== 'pending');
+          if (target) {
+            setOrders((prev) =>
+              prev.map((o) => (o.id === target.id ? { ...o, status: 'pending' } : o))
+            );
+            void updateFarmerOrderStatus(target.id, 'pending', target);
+          }
           setOrdersTab('new');
           setView('orders');
           break;
+        }
 
-        case 'update_order_status':
+        case 'update_order_status': {
+          const matchedOrders = orders.filter((order) => {
+            if (action.all) return true;
+            if (action.orderId && order.id === action.orderId) return true;
+            if (action.crop && order.productId === action.crop) return true;
+            return false;
+          });
           setOrders((prev) =>
             prev.map((order) => {
-              if (action.all) return { ...order, status: action.status };
-              if (action.orderId && order.id === action.orderId) {
-                return { ...order, status: action.status };
-              }
-              if (action.crop && order.productId === action.crop) {
-                return { ...order, status: action.status };
-              }
-              return order;
+              const matches =
+                action.all ||
+                (action.orderId && order.id === action.orderId) ||
+                (action.crop && order.productId === action.crop);
+              return matches ? { ...order, status: action.status } : order;
             })
           );
+          for (const target of matchedOrders) {
+            void updateFarmerOrderStatus(target.id, action.status, target);
+          }
           setOrdersTab('all');
           setView('orders');
           break;
+        }
 
-        case 'mark_order_prepared':
-          setFeaturedOrderStatus('accepted');
+        case 'mark_order_prepared': {
+          const hasAccepted = orders.some((o) => o.status === 'accepted');
+          if (!hasAccepted) {
+            const firstPending = orders.find((o) => o.status === 'pending');
+            if (firstPending) {
+              setOrders((prev) =>
+                prev.map((o) =>
+                  o.id === firstPending.id ? { ...o, status: 'accepted' } : o
+                )
+              );
+              void updateFarmerOrderStatus(
+                firstPending.id,
+                'accepted',
+                firstPending
+              );
+            }
+          }
           setOrderPrepared(true);
           setOrdersTab('handover');
           setView('orders');
           break;
+        }
 
-        case 'complete_handover':
-          setFeaturedOrderStatus('accepted');
+        case 'complete_handover': {
+          const activeOrder =
+            orders.find((o) => o.status === 'accepted') ??
+            orders.find((o) => o.status === 'pending');
+          if (activeOrder) {
+            if (activeOrder.status !== 'accepted') {
+              setOrders((prev) =>
+                prev.map((o) =>
+                  o.id === activeOrder.id ? { ...o, status: 'accepted' } : o
+                )
+              );
+              void updateFarmerOrderStatus(
+                activeOrder.id,
+                'accepted',
+                activeOrder
+              );
+            }
+            void completeFarmerHandover(activeOrder).then(
+              ({ lotCode, qrPayload, handedOverAt }) => {
+                setOrders((prev) =>
+                  prev.map((o) =>
+                    o.id === activeOrder.id
+                      ? { ...o, lotCode, qrPayload, farmerHandedOverAt: handedOverAt }
+                      : o
+                  )
+                );
+              }
+            );
+          }
           setOrderPrepared(true);
           setHandoverDone(true);
           setOrdersTab('handover');
           setView('orders');
           break;
+        }
 
         case 'call_driver':
           void Linking.openURL(`tel:${FEATURED_DRIVER_PHONE}`);
@@ -315,6 +498,8 @@ export default function App() {
         case 'sign_out':
           setAgentVisible(false);
           stopSpeech();
+          setOrders([]);
+          setListedHarvests([]);
           void auth.signOut();
           break;
       }
@@ -326,7 +511,7 @@ export default function App() {
         success: true,
       };
     },
-    [auth, stopSpeech]
+    [auth, farmerName, orders, stopSpeech]
   );
 
   const handleAgentCommand = useCallback(
@@ -343,7 +528,6 @@ export default function App() {
           view,
           ordersTab,
           moneyTab,
-          featuredOrderStatus,
           orderPrepared,
           handoverDone,
           disputeSubmitted,
@@ -383,7 +567,6 @@ export default function App() {
       disputeSubmitted,
       executeAgentAction,
       farmerName,
-      featuredOrderStatus,
       handoverDone,
       lang,
       listedHarvests,
@@ -474,7 +657,7 @@ export default function App() {
           <HomeScreen
             lang={lang}
             farmerName={farmerName}
-            featuredOrderStatus={featuredOrderStatus}
+            orders={orders}
             orderPrepared={orderPrepared}
             handoverDone={handoverDone}
             listedHarvests={listedHarvests}
@@ -482,6 +665,8 @@ export default function App() {
             onSpeakText={handleToggleSpeak}
             onSignOut={() => {
               stopSpeech();
+              setOrders([]);
+              setListedHarvests([]);
               void auth.signOut();
             }}
             onOpenAddHarvest={() => setView('add_harvest')}
@@ -506,7 +691,6 @@ export default function App() {
             lang={lang}
             activeTab={ordersTab}
             orders={orders}
-            featuredOrderStatus={featuredOrderStatus}
             orderPrepared={orderPrepared}
             handoverDone={handoverDone}
             isSpeaking={isSpeaking}
@@ -514,11 +698,9 @@ export default function App() {
             onChangeLang={handleChangeLang}
             onBack={() => setView('home')}
             onSpeak={handleToggleSpeak}
-            onAcceptFeatured={handleAcceptFeatured}
-            onDeclineFeatured={handleDeclineFeatured}
-            onUndoFeatured={handleUndoFeatured}
             onMarkPrepared={handleMarkPrepared}
             onCompleteHandover={handleCompleteHandover}
+            onSubmitRiderReview={handleSubmitRiderReview}
             onUpdateOrder={updateOrder}
             onGoToMoney={() => setView('money')}
           />
@@ -529,6 +711,8 @@ export default function App() {
             lang={lang}
             activeTab={moneyTab}
             showDamagePhoto={showDamagePhoto}
+            orders={orders}
+            reviews={reviews}
             isSpeaking={isSpeaking}
             onChangeTab={setMoneyTab}
             onToggleDamagePhoto={() => setShowDamagePhoto((prev) => !prev)}

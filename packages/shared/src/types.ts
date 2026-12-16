@@ -64,6 +64,10 @@ export type RiderTrip = {
   pickupTimeBn: string;
   stage: RiderTripStage;
   productId: ProductId;
+  lotCode?: string | null;
+  qrPayload?: string | null;
+  riderQrVerified?: boolean;
+  riderQrVerifiedAt?: string | null;
 };
 
 export type BuyerOrderFlow =
@@ -101,6 +105,9 @@ export type Order = {
   shop: string;
   shopBn: string;
   status: OrderStatus;
+  lotCode?: string | null;
+  qrPayload?: string | null;
+  farmerHandedOverAt?: string | null;
 };
 
 export type BuyerDeliveryStatus = 'active' | 'completed' | 'cancelled';
@@ -122,6 +129,11 @@ export type BuyerOrder = {
   farmerNameBn: string;
   etaMins: number;
   productId: ProductId;
+  lotCode?: string | null;
+  qrPayload?: string | null;
+  riderQrVerified?: boolean;
+  buyerQrVerified?: boolean;
+  buyerQrVerifiedAt?: string | null;
 };
 
 export type FarmerMatch = {
@@ -136,4 +148,28 @@ export type FarmerMatch = {
   kg: number;
   pricePerKg: number;
   selected: boolean;
+};
+
+export type HarvestListing = {
+  id: string;
+  productId: ProductId;
+  crop: string;
+  cropBn: string;
+  kg: number;
+  pricePerKg: number;
+  farmerName: string;
+  farmerNameBn: string;
+  createdAt?: string;
+};
+
+export type OrderReview = {
+  id: string;
+  orderId: string;
+  reviewerRole: UserRole;
+  reviewerName: string;
+  targetRole: UserRole;
+  targetName: string;
+  rating: number;
+  comment: string;
+  createdAt?: string;
 };

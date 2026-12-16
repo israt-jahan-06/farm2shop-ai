@@ -20,11 +20,11 @@ import {
 } from 'lucide-react-native';
 import {
   BUYER_COLORS,
-  BUYER_STORE,
   BUYER_TRANSLATIONS,
   buyerCardShadow,
   Language,
   SUPPORT_PHONE,
+  useLiveLocation,
   UserProfile,
 } from '@krishi/shared';
 import { BuyerHeader } from '../components/BuyerHeader';
@@ -50,6 +50,7 @@ export function BuyerStoreScreen({
 }: BuyerStoreScreenProps) {
   const [readAloudEnabled, setReadAloudEnabled] = useState(true);
   const [viewMode, setViewMode] = useState<'simple' | 'detailed'>('simple');
+  const location = useLiveLocation('buyer', lang);
 
   const b = BUYER_TRANSLATIONS[lang];
   const s = b.store;
@@ -86,23 +87,19 @@ export function BuyerStoreScreen({
           </View>
           <View style={styles.storeBody}>
             <Text style={styles.storeName}>
-              {profile?.shopName ||
-                (lang === 'bn' ? BUYER_STORE.nameBn : BUYER_STORE.name)}
+              {profile?.shopName || (lang === 'bn' ? 'আমার দোকান' : 'My Store')}
             </Text>
             <Text style={styles.storeBranch}>
               {profile?.fullName
-                ? `${profile.fullName}${profile.email ? ` • ${profile.email}` : ''}`
-                : lang === 'bn'
-                  ? BUYER_STORE.branchBn
-                  : BUYER_STORE.branch}
+                ? `${profile.fullName} • ${profile.locationArea || location.areaLabel}`
+                : profile?.email || location.areaLabel}
             </Text>
           </View>
           <TouchableOpacity
             style={styles.editBtn}
             onPress={() =>
               onSpeak(
-                profile?.shopName ||
-                  (lang === 'bn' ? BUYER_STORE.nameBn : BUYER_STORE.name)
+                profile?.shopName || (lang === 'bn' ? 'আমার দোকান' : 'My Store')
               )
             }
           >

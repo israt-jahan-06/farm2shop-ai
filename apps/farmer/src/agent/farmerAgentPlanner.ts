@@ -2,8 +2,6 @@ import {
   FARM_PRODUCTS,
   Language,
   ProductId,
-  WEEKLY_EXPENSE,
-  WEEKLY_INCOME,
 } from '@krishi/shared';
 import {
   FARMER_COPY,
@@ -245,33 +243,38 @@ export function buildMarketRateSpeech(
 }
 
 export function buildStatusSummarySpeech(snapshot: FarmerAppSnapshot): string {
-  const { lang, farmerName, orders, featuredOrderStatus, orderPrepared, handoverDone, listedHarvests } =
+  const { lang, farmerName, orders, orderPrepared, handoverDone, listedHarvests } =
     snapshot;
-  const pendingOther = orders.filter((o) => o.status === 'pending').length;
-  const totalPending = pendingOther + (featuredOrderStatus === 'pending' ? 1 : 0);
-  const profit = WEEKLY_INCOME - WEEKLY_EXPENSE;
+  const pendingOrders = orders.filter((o) => o.status === 'pending');
+  const acceptedOrders = orders.filter((o) => o.status === 'accepted');
+  const totalEarned = acceptedOrders.reduce((sum, o) => sum + o.payout, 0);
+  const firstPending = pendingOrders[0];
 
   if (lang === 'bn') {
     const nextStep = handoverDone
       ? 'আজকের হস্তান্তর সম্পন্ন হয়েছে।'
       : orderPrepared
         ? 'পরবর্তী কাজ হলো ড্রাইভার এলে কিউআর দেখিয়ে ক্রেট হস্তান্তর করা।'
-        : featuredOrderStatus === 'accepted'
-          ? 'পরবর্তী কাজ হলো ৮০ কেজি টমেটো ৪টি ক্রেটে প্যাক করা।'
-          : 'পরবর্তী কাজ হলো নতুন ৮০ কেজি টমেটোর অর্ডারটি গ্রহণ করা।';
+        : acceptedOrders.length > 0
+          ? 'পরবর্তী কাজ হলো নিশ্চিত করা অর্ডারটি পিকআপের জন্য প্রস্তুত করা।'
+          : firstPending
+            ? `পরবর্তী কাজ হলো নতুন ${formatFarmerNumber(firstPending.kg, 'bn')} কেজি ${firstPending.cropBn} অর্ডারটি গ্রহণ করা।`
+            : 'এখন কোনো পেন্ডিং অর্ডার নেই। নতুন ফসল বিক্রি করতে পারেন।';
 
-    return `${farmerName}, আপনার ${formatFarmerNumber(totalPending, 'bn')}টি পেন্ডিং অর্ডার এবং ${formatFarmerNumber(listedHarvests.length, 'bn')}টি তালিকাভুক্ত ফসল রয়েছে। এই সপ্তাহে আপনার নিট লাভ ${formatFarmerCurrency(profit, 'bn')}। ${nextStep}`;
+    return `${farmerName}, আপনার ${formatFarmerNumber(pendingOrders.length, 'bn')}টি পেন্ডিং অর্ডার এবং ${formatFarmerNumber(listedHarvests.length, 'bn')}টি তালিকাভুক্ত ফসল রয়েছে। নিশ্চিত অর্ডার থেকে মোট আয় ${formatFarmerCurrency(totalEarned, 'bn')}। ${nextStep}`;
   }
 
   const nextStep = handoverDone
     ? 'Today’s handover is complete.'
     : orderPrepared
-      ? 'Your next step is handing over the crates to the driver.'
-      : featuredOrderStatus === 'accepted'
-        ? 'Your next step is packing 80 kg of tomatoes into 4 crates.'
-        : 'Your next step is reviewing and accepting the new 80 kg tomato order.';
+      ? 'Your next step is handing over the crates with the QR code to the driver.'
+      : acceptedOrders.length > 0
+        ? 'Your next step is preparing your accepted order for pickup.'
+        : firstPending
+          ? `Your next step is reviewing and accepting the ${firstPending.kg} kg ${firstPending.crop} order.`
+          : 'You have no pending orders right now. You can list a new harvest anytime.';
 
-  return `${farmerName}, you have ${totalPending} pending orders and ${listedHarvests.length} listed harvests. Your weekly net profit is ${formatFarmerCurrency(profit, 'en')}. ${nextStep}`;
+  return `${farmerName}, you have ${pendingOrders.length} pending orders and ${listedHarvests.length} listed harvests. Your total accepted earnings are ${formatFarmerCurrency(totalEarned, 'en')}. ${nextStep}`;
 }
 
 function parseSingleClause(
@@ -461,33 +464,31 @@ function parseSingleClause(
     return { actions, replyParts };
   }
 
-  // 9. Accept / Decline / Undo Orders
+  // 9. Accept / Decline / Undo Orders (matched dynamically against live Supabase orders)
   const wantsAll = /(all|every|সব|সকল|সবগুলো)/i.test(lower);
-  const mentionsSwapno = /(swapno|স্বপ্ন)/i.test(lower);
-  const mentionsMeena = /(meena|মীনা|মিনা)/i.test(lower);
-  const matchedOrderId = mentionsSwapno
-    ? '1'
-    : mentionsMeena
-      ? '2'
-      : /(?:order|অর্ডার)\s*#?\s*1\b/i.test(lower)
-        ? '1'
-        : /(?:order|অর্ডার)\s*#?\s*2\b/i.test(lower)
-          ? '2'
-          : undefined;
+  const indexMatch = lower.match(/(?:order|অর্ডার)\s*#?\s*(\d+)\b/i);
+  const indexOrder = indexMatch
+    ? snapshot.orders[Number(indexMatch[1]) - 1]
+    : undefined;
+  const shopMatchedOrder = snapshot.orders.find(
+    (o) =>
+      (o.shop && lower.includes(o.shop.toLowerCase())) ||
+      (o.shopBn && lower.includes(o.shopBn.toLowerCase()))
+  );
+  const matchedOrderId = shopMatchedOrder?.id ?? indexOrder?.id;
 
   if (/(accept|confirm|approve|take|গ্রহণ|নিবো|নিচ্ছি|এক্সেপ্ট|হ্যাঁ\s*অর্ডার|রাজি)/i.test(lower)) {
     if (wantsAll) {
-      actions.push({ type: 'accept_featured_order' });
       actions.push({ type: 'update_order_status', status: 'accepted', all: true });
       replyParts.push(
         lang === 'bn'
-          ? 'নতুন টমেটো অর্ডারসহ সব পেন্ডিং অর্ডার গ্রহণ করা হয়েছে।'
-          : 'Accepted the featured order and all pending orders.'
+          ? 'সব পেন্ডিং অর্ডার গ্রহণ করা হয়েছে।'
+          : 'Accepted all pending orders.'
       );
       return { actions, replyParts };
     }
 
-    if (matchedOrderId || (detectedCrop && detectedCrop !== 'tomato')) {
+    if (matchedOrderId || detectedCrop) {
       actions.push({
         type: 'update_order_status',
         status: 'accepted',
@@ -499,12 +500,6 @@ function parseSingleClause(
           ? 'অর্ডারটি গ্রহণ করা হয়েছে।'
           : 'Order accepted successfully.'
       );
-      return { actions, replyParts };
-    }
-
-    if (snapshot.featuredOrderStatus === 'pending') {
-      actions.push({ type: 'accept_featured_order' });
-      replyParts.push(FARMER_COPY[lang].newOrder.acceptedSpeech);
       return { actions, replyParts };
     }
 
@@ -527,15 +522,14 @@ function parseSingleClause(
     actions.push({ type: 'navigate', view: 'orders', ordersTab: 'all' });
     replyParts.push(
       lang === 'bn'
-        ? 'সব অর্ডার ইতিমধ্যেই গ্রহণ করা হয়েছে।'
-        : 'All orders have already been handled.'
+        ? 'এখন কোনো পেন্ডিং অর্ডার নেই।'
+        : 'There are no pending orders right now.'
     );
     return { actions, replyParts };
   }
 
   if (/(decline|reject|skip|cancel|বাতিল|বাদ\s*দাও|নিবো\s*না|না\s*করে|স্কিপ)/i.test(lower)) {
     if (wantsAll) {
-      actions.push({ type: 'decline_featured_order' });
       actions.push({ type: 'update_order_status', status: 'rejected', all: true });
       replyParts.push(
         lang === 'bn' ? 'সব পেন্ডিং অর্ডার বাতিল করা হয়েছে।' : 'Declined all pending orders.'
@@ -543,7 +537,7 @@ function parseSingleClause(
       return { actions, replyParts };
     }
 
-    if (matchedOrderId || (detectedCrop && detectedCrop !== 'tomato')) {
+    if (matchedOrderId || detectedCrop) {
       actions.push({
         type: 'update_order_status',
         status: 'rejected',
@@ -563,7 +557,6 @@ function parseSingleClause(
 
   if (/(undo|restore|reset|ফিরিয়ে\s*আনো|আগের\s*অবস্থায়)/i.test(lower)) {
     if (wantsAll) {
-      actions.push({ type: 'undo_featured_order' });
       actions.push({ type: 'update_order_status', status: 'pending', all: true });
       replyParts.push(
         lang === 'bn'
@@ -572,7 +565,7 @@ function parseSingleClause(
       );
       return { actions, replyParts };
     }
-    if (matchedOrderId || (detectedCrop && detectedCrop !== 'tomato')) {
+    if (matchedOrderId || detectedCrop) {
       actions.push({
         type: 'update_order_status',
         status: 'pending',
@@ -586,7 +579,7 @@ function parseSingleClause(
     }
     actions.push({ type: 'undo_featured_order' });
     replyParts.push(
-      lang === 'bn' ? 'নতুন অর্ডারটি আবার পেন্ডিং করা হয়েছে।' : 'Restored featured order to pending.'
+      lang === 'bn' ? 'অর্ডারটি আবার পেন্ডিং করা হয়েছে।' : 'Restored order to pending.'
     );
     return { actions, replyParts };
   }
@@ -609,15 +602,28 @@ function parseSingleClause(
     const tab: MoneyTab = wantsWeek ? 'week' : 'order';
     actions.push({ type: 'show_money', tab, showDamagePhoto: wantsDamage });
 
+    const acceptedOrders = snapshot.orders.filter((o) => o.status === 'accepted');
+    const totalEarned = acceptedOrders.reduce((sum, o) => sum + o.payout, 0);
+    const latestOrder = acceptedOrders[0];
+
     if (wantsWeek) {
-      const profit = WEEKLY_INCOME - WEEKLY_EXPENSE;
       replyParts.push(
         lang === 'bn'
-          ? `এই সপ্তাহে আপনার মোট আয় ${formatFarmerCurrency(WEEKLY_INCOME, 'bn')}, খরচ ${formatFarmerCurrency(WEEKLY_EXPENSE, 'bn')} এবং নিট লাভ ${formatFarmerCurrency(profit, 'bn')}।`
-          : `This week you earned ${formatFarmerCurrency(WEEKLY_INCOME, 'en')}, spent ${formatFarmerCurrency(WEEKLY_EXPENSE, 'en')}, and kept ${formatFarmerCurrency(profit, 'en')} net profit.`
+          ? `এই সপ্তাহে নিশ্চিত করা ${formatFarmerNumber(acceptedOrders.length, 'bn')}টি অর্ডার থেকে আপনার মোট আয় ${formatFarmerCurrency(totalEarned, 'bn')}।`
+          : `You have earned ${formatFarmerCurrency(totalEarned, 'en')} across ${acceptedOrders.length} accepted orders.`
+      );
+    } else if (latestOrder) {
+      replyParts.push(
+        lang === 'bn'
+          ? `আপনার সর্বশেষ ${latestOrder.cropBn} অর্ডারের পেমেন্ট ${formatFarmerCurrency(latestOrder.payout, 'bn')}।`
+          : `Your latest ${latestOrder.crop} order payout is ${formatFarmerCurrency(latestOrder.payout, 'en')}.`
       );
     } else {
-      replyParts.push(FARMER_COPY[lang].money.speech);
+      replyParts.push(
+        lang === 'bn'
+          ? 'এখনো কোনো নিশ্চিত অর্ডার নেই। অর্ডার গ্রহণ করলে এখানে পেমেন্টের হিসাব দেখাবে।'
+          : 'No accepted orders yet. Once you accept an order, your payout breakdown will appear here.'
+      );
     }
     return { actions, replyParts };
   }
@@ -806,7 +812,6 @@ ${JSON.stringify({
   view: snapshot.view,
   ordersTab: snapshot.ordersTab,
   moneyTab: snapshot.moneyTab,
-  featuredOrderStatus: snapshot.featuredOrderStatus,
   orderPrepared: snapshot.orderPrepared,
   handoverDone: snapshot.handoverDone,
   disputeSubmitted: snapshot.disputeSubmitted,
@@ -824,8 +829,9 @@ ${JSON.stringify({
     name: p.name,
     pricePerKg: p.pricePerKg,
   })),
-  weeklyIncome: WEEKLY_INCOME,
-  weeklyExpense: WEEKLY_EXPENSE,
+  acceptedTotalEarnings: snapshot.orders
+    .filter((o) => o.status === 'accepted')
+    .reduce((sum, o) => sum + o.payout, 0),
 })}`;
 
   try {

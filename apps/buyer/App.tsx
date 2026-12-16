@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -6,20 +6,35 @@ import {
   StatusBar,
   StyleSheet,
   Text,
+  TouchableOpacity,
   View,
 } from 'react-native';
-import * as Speech from 'expo-speech';
 import {
+  assignFarmerOfferToOrder,
   BUYER_COLORS,
-  BUYER_STORE,
   BUYER_TRANSLATIONS,
   BuyerOrder,
   BuyerOrderFlow,
   BuyerTab,
+  createBuyerOrder,
+  fetchBuyerOrders,
+  fetchHarvests,
+  fetchReviews,
   FloatingAiButton,
-  INITIAL_BUYER_ORDERS,
+  HarvestListing,
   Language,
+  markBuyerOrderDelivered,
+  OrderReview,
+  ProductId,
+  speakText,
+  startListening,
+  stopListening,
+  stopSpeaking,
+  submitReview,
+  subscribeToTableChanges,
   useRoleAuth,
+  UserRole,
+  verifyBuyerOrderQr,
 } from '@krishi/shared';
 import { BuyerBottomNav } from './src/components/BuyerBottomNav';
 import { BuyerAuthScreen } from './src/screens/BuyerAuthScreen';
@@ -33,40 +48,89 @@ export default function App() {
   const auth = useRoleAuth('buyer', lang);
   const [buyerTab, setBuyerTab] = useState<BuyerTab>('home');
   const [buyerOrderFlow, setBuyerOrderFlow] = useState<BuyerOrderFlow>('list');
-  const [buyerOrders, setBuyerOrders] = useState<BuyerOrder[]>(INITIAL_BUYER_ORDERS);
-  const [selectedOrderId, setSelectedOrderId] = useState(INITIAL_BUYER_ORDERS[0].id);
+  const [buyerOrders, setBuyerOrders] = useState<BuyerOrder[]>([]);
+  const [harvests, setHarvests] = useState<HarvestListing[]>([]);
+  const [reviews, setReviews] = useState<OrderReview[]>([]);
+  const [selectedOrderId, setSelectedOrderId] = useState('');
+  const [dismissedAlertKey, setDismissedAlertKey] = useState('');
   const [listening, setListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [caption, setCaption] = useState<string>(BUYER_TRANSLATIONS.bn.ai.greeting);
-
-  const voiceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const b = BUYER_TRANSLATIONS[lang];
   const activeOrderCount = buyerOrders.filter((o) => o.status === 'active').length;
 
   useEffect(() => {
-    return () => {
-      if (voiceTimerRef.current) {
-        clearTimeout(voiceTimerRef.current);
-      }
-      Speech.stop();
+    if (auth.status !== 'authenticated') {
+      return;
+    }
+
+    let active = true;
+    const loadOrders = () => {
+      fetchBuyerOrders()
+        .then((rows) => {
+          if (!active) return;
+          setBuyerOrders(rows);
+          if (rows.length > 0) {
+            setSelectedOrderId((prev) => prev || rows[0].id);
+          }
+        })
+        .catch(() => {
+          // Keep current state on transient network error
+        });
     };
-  }, []);
+
+    const loadHarvests = () => {
+      fetchHarvests('buyer')
+        .then((rows) => {
+          if (active) setHarvests(rows);
+        })
+        .catch(() => {
+          // Keep current state on transient network error
+        });
+    };
+
+    const loadReviews = () => {
+      fetchReviews('buyer')
+        .then((rows) => {
+          if (active) setReviews(rows);
+        })
+        .catch(() => {
+          // Keep current state on transient network error
+        });
+    };
+
+    loadOrders();
+    loadHarvests();
+    loadReviews();
+    const unsubOrders = subscribeToTableChanges('buyer_orders', loadOrders, 'buyer');
+    const unsubHarvests = subscribeToTableChanges(
+      'harvests',
+      loadHarvests,
+      'buyer'
+    );
+    const unsubReviews = subscribeToTableChanges('reviews', loadReviews, 'buyer');
+
+    return () => {
+      active = false;
+      unsubOrders();
+      unsubHarvests();
+      unsubReviews();
+      stopListening();
+      stopSpeaking();
+    };
+  }, [auth.status]);
 
   const stopSpeech = () => {
-    Speech.stop();
+    stopSpeaking();
     setIsSpeaking(false);
   };
 
   const speak = (text: string, speechLang: Language = lang) => {
     setCaption(text);
-    Speech.stop();
-    setIsSpeaking(true);
-    Speech.speak(text, {
-      language: speechLang === 'bn' ? 'bn-BD' : 'en-US',
-      rate: 0.92,
+    speakText(text, speechLang, {
+      onStart: () => setIsSpeaking(true),
       onDone: () => setIsSpeaking(false),
-      onStopped: () => setIsSpeaking(false),
       onError: () => setIsSpeaking(false),
     });
   };
@@ -94,30 +158,107 @@ export default function App() {
     setBuyerOrderFlow(flow);
   };
 
-  const handleConfirmNewOrder = (
-    tomatoKg: number,
-    potatoKg: number,
-    total: number
-  ) => {
+  const handleConfirmNewOrder = (payload: {
+    title: string;
+    titleBn: string;
+    kg: number;
+    total: number;
+    slot: string;
+    slotBn: string;
+    farmerName: string;
+    farmerNameBn: string;
+    productId: ProductId;
+  }) => {
     const newOrder: BuyerOrder = {
       id: `b-${Date.now()}`,
       code: `#${2401 + buyerOrders.length}`,
-      title: 'Tomato & Potato',
-      titleBn: 'টমেটো ও আলু',
-      kg: tomatoKg + potatoKg,
-      total,
-      slot: '2 December • 8-9 AM',
-      slotBn: '2 ডিসেম্বর • সকাল 8-9টা',
+      title: payload.title,
+      titleBn: payload.titleBn,
+      kg: payload.kg,
+      total: payload.total,
+      slot: payload.slot,
+      slotBn: payload.slotBn,
       status: 'active',
       stage: 'preparing',
-      farmerName: 'Rahim Uddin',
-      farmerNameBn: 'রহিম উদ্দিন',
+      farmerName: payload.farmerName,
+      farmerNameBn: payload.farmerNameBn,
       etaMins: 35,
-      productId: 'tomato',
+      productId: payload.productId,
     };
     setBuyerOrders((prev) => [newOrder, ...prev]);
     setSelectedOrderId(newOrder.id);
     setBuyerOrderFlow('list');
+    void createBuyerOrder(newOrder, auth.profile?.shopName || undefined);
+  };
+
+  const handleVerifyOrderQr = async (orderId: string) => {
+    const verifiedAt = await verifyBuyerOrderQr(orderId);
+    setBuyerOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? { ...o, buyerQrVerified: true, buyerQrVerifiedAt: verifiedAt }
+          : o
+      )
+    );
+  };
+
+  const handleSubmitReview = async (payload: {
+    orderId: string;
+    targetRole: UserRole;
+    targetName: string;
+    rating: number;
+    comment: string;
+  }) => {
+    const reviewerName =
+      auth.profile?.shopName ||
+      auth.profile?.fullName ||
+      auth.user?.email?.split('@')[0] ||
+      'Buyer';
+    const created = await submitReview('buyer', {
+      orderId: payload.orderId,
+      reviewerRole: 'buyer',
+      reviewerName,
+      targetRole: payload.targetRole,
+      targetName: payload.targetName,
+      rating: payload.rating,
+      comment: payload.comment,
+    });
+    setReviews((prev) => [created, ...prev]);
+  };
+
+  const handleAssignFarmerOffer = async (
+    orderId: string,
+    harvest: HarvestListing
+  ) => {
+    const targetOrder = buyerOrders.find((o) => o.id === orderId);
+    if (!targetOrder) return;
+    const total = targetOrder.kg * harvest.pricePerKg + 500;
+    const fName = harvest.farmerName || 'Farmer';
+    const fNameBn = harvest.farmerNameBn || fName;
+    setBuyerOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              farmerName: fName,
+              farmerNameBn: fNameBn,
+              total,
+              stage: 'preparing',
+            }
+          : o
+      )
+    );
+    await assignFarmerOfferToOrder({
+      orderId,
+      farmerName: fName,
+      farmerNameBn: fNameBn,
+      total,
+    });
+    speak(
+      lang === 'bn'
+        ? `${fNameBn}-এর কাছে অর্ডার পাঠানো হয়েছে।`
+        : `Order request sent to ${fName}.`
+    );
   };
 
   const handleMarkDelivered = (orderId: string) => {
@@ -129,25 +270,38 @@ export default function App() {
       )
     );
     setBuyerOrderFlow('list');
+    void markBuyerOrderDelivered(orderId);
   };
 
   const handleVoicePress = () => {
     if (listening) {
-      if (voiceTimerRef.current) {
-        clearTimeout(voiceTimerRef.current);
-      }
+      stopListening();
       setListening(false);
-      stopSpeech();
       return;
     }
 
     stopSpeech();
     setListening(true);
 
-    voiceTimerRef.current = setTimeout(() => {
-      setListening(false);
-      speak(b.voiceDemo);
-    }, 900);
+    startListening(lang, {
+      onInterim: (transcript) => setCaption(transcript),
+      onResult: (transcript) => {
+        setListening(false);
+        setCaption(transcript);
+        const reply =
+          lang === 'bn'
+            ? `আপনি বলেছেন: "${transcript}"। ${b.voiceDemo}`
+            : `You said: "${transcript}". ${b.voiceDemo}`;
+        speak(reply);
+      },
+      onError: (msg) => {
+        setListening(false);
+        setCaption(msg);
+      },
+      onEnd: () => {
+        setListening(false);
+      },
+    });
   };
 
   if (auth.status === 'loading') {
@@ -183,9 +337,75 @@ export default function App() {
     );
   }
 
+  const totalSpend = buyerOrders.reduce((sum, o) => sum + o.total, 0);
+  const completedOrdersCount = buyerOrders.filter(
+    (o) => o.status === 'completed'
+  ).length;
+  const onTimeRate =
+    buyerOrders.length > 0
+      ? Math.round((completedOrdersCount / buyerOrders.length) * 100)
+      : 0;
+
+  const awaitingMatch = (() => {
+    for (const order of buyerOrders) {
+      const isAwaiting =
+        order.status === 'active' &&
+        (order.total <= 0 || order.farmerName === 'Awaiting farmer offer');
+      if (!isAwaiting) continue;
+      const titleLower = order.title.toLowerCase();
+      const titleBnLower = order.titleBn.toLowerCase();
+      const matchedHarvest = harvests.find((h) => {
+        const cropEn = h.crop.toLowerCase();
+        const cropBn = h.cropBn.toLowerCase();
+        return (
+          titleLower.includes(cropEn) ||
+          titleBnLower.includes(cropBn) ||
+          h.productId === order.productId
+        );
+      });
+      if (matchedHarvest) {
+        return {
+          order,
+          harvest: matchedHarvest,
+          key: `${order.id}:${matchedHarvest.id}`,
+        };
+      }
+    }
+    return null;
+  })();
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" />
+
+      {awaitingMatch && awaitingMatch.key !== dismissedAlertKey ? (
+        <View style={styles.matchAlertBar}>
+          <View style={styles.matchAlertTextCol}>
+            <Text style={styles.matchAlertTitle}>
+              {lang === 'bn'
+                ? `কৃষক পাওয়া গেছে! (${awaitingMatch.order.code})`
+                : `Farmer Available! (${awaitingMatch.order.code})`}
+            </Text>
+            <Text style={styles.matchAlertSub}>
+              {lang === 'bn'
+                ? `${awaitingMatch.harvest.farmerNameBn || awaitingMatch.harvest.farmerName} • ${awaitingMatch.harvest.cropBn} ৳${awaitingMatch.harvest.pricePerKg}/কেজি`
+                : `${awaitingMatch.harvest.farmerName} • ${awaitingMatch.harvest.crop} ৳${awaitingMatch.harvest.pricePerKg}/kg`}
+            </Text>
+          </View>
+          <TouchableOpacity
+            activeOpacity={0.85}
+            style={styles.matchAlertBtn}
+            onPress={() => {
+              setDismissedAlertKey(awaitingMatch.key);
+              handleOrdersFlow('track', awaitingMatch.order.id);
+            }}
+          >
+            <Text style={styles.matchAlertBtnText}>
+              {lang === 'bn' ? 'চাহিদা পাঠান' : 'Send Request'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       <View style={styles.content}>
         {buyerTab === 'home' && (
@@ -205,6 +425,8 @@ export default function App() {
           <BuyerOrdersScreen
             lang={lang}
             orders={buyerOrders}
+            harvests={harvests}
+            reviews={reviews}
             flow={buyerOrderFlow}
             selectedOrderId={selectedOrderId}
             isSpeaking={isSpeaking}
@@ -213,6 +435,9 @@ export default function App() {
             onChangeFlow={handleOrdersFlow}
             onSpeak={handleToggleSpeak}
             onConfirmNewOrder={handleConfirmNewOrder}
+            onVerifyOrderQr={handleVerifyOrderQr}
+            onAssignFarmerOffer={handleAssignFarmerOffer}
+            onSubmitReview={handleSubmitReview}
             onMarkDelivered={handleMarkDelivered}
           />
         )}
@@ -220,6 +445,7 @@ export default function App() {
         {buyerTab === 'insights' && (
           <BuyerInsightsScreen
             lang={lang}
+            orders={buyerOrders}
             isSpeaking={isSpeaking}
             onChangeLang={handleChangeLang}
             onMicPress={handleVoicePress}
@@ -237,6 +463,8 @@ export default function App() {
             onSpeak={handleToggleSpeak}
             onSignOut={() => {
               stopSpeech();
+              setBuyerOrders([]);
+              setHarvests([]);
               void auth.signOut();
             }}
           />
@@ -252,12 +480,7 @@ export default function App() {
           onAction2={() => handleOrdersFlow('track', buyerOrders[0]?.id)}
           onAction3={() => {
             setBuyerTab('insights');
-            speak(
-              b.insights.reportSpeech(
-                BUYER_STORE.weeklySpend,
-                BUYER_STORE.onTimeRate
-              )
-            );
+            speak(b.insights.reportSpeech(totalSpend, onTimeRate));
           }}
           onOpenGreet={(greeting) => speak(greeting)}
         />
@@ -297,5 +520,39 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: BUYER_COLORS.navy,
+  },
+  matchAlertBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    backgroundColor: '#0F172A',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  matchAlertTextCol: {
+    flex: 1,
+    gap: 2,
+  },
+  matchAlertTitle: {
+    color: '#F8FAFC',
+    fontSize: 12.5,
+    fontWeight: '800',
+  },
+  matchAlertSub: {
+    color: '#CBD5E1',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  matchAlertBtn: {
+    backgroundColor: '#22C55E',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  matchAlertBtnText: {
+    color: '#052E16',
+    fontSize: 12,
+    fontWeight: '800',
   },
 });

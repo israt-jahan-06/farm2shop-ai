@@ -1,22 +1,26 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import {
   CheckCircle2,
   Circle,
-  MapPin,
   PhoneCall,
-  QrCode,
-  Truck,
 } from 'lucide-react-native';
 import {
   buyerCardShadow,
+  DateTimeSchedulePicker,
   formatCurrency,
   formatNumber,
+  getDefaultScheduleSelection,
   Language,
+  QrVerifyBox,
+  RatingReviewCard,
   RIDER_COLORS,
   RIDER_TRANSLATIONS,
   RiderTrip,
+  RouteMapCard,
+  ScheduleSelection,
   SUPPORT_PHONE,
+  useLiveLocation,
 } from '@krishi/shared';
 import { RiderHeader } from '../components/RiderHeader';
 
@@ -27,6 +31,9 @@ type RiderTripScreenProps = {
   onChangeLang: (lang: Language) => void;
   onBack: () => void;
   onSpeak: (text: string) => void;
+  onVerifyQr: (tripId: string) => Promise<void>;
+  onUpdateSchedule: (tripId: string, slotEn: string, slotBn: string) => void;
+  onSubmitReview: (trip: RiderTrip, rating: number, comment: string) => Promise<void>;
   onAdvanceStage: (tripId: string) => void;
 };
 
@@ -37,12 +44,23 @@ export function RiderTripScreen({
   onChangeLang,
   onBack,
   onSpeak,
+  onVerifyQr,
+  onUpdateSchedule,
+  onSubmitReview,
   onAdvanceStage,
 }: RiderTripScreenProps) {
   const r = RIDER_TRANSLATIONS[lang].route;
+  const location = useLiveLocation('rider', lang);
+  const [qrGateWarn, setQrGateWarn] = useState(false);
+  const [tripSchedule, setTripSchedule] = useState<ScheduleSelection>(() => {
+    const def = getDefaultScheduleSelection(0);
+    return trip.pickupTime
+      ? { ...def, en: trip.pickupTime, bn: trip.pickupTimeBn || trip.pickupTime }
+      : def;
+  });
 
   const stepDone = {
-    s1: trip.stage !== 'assigned',
+    s1: Boolean(trip.riderQrVerified) || trip.stage !== 'assigned',
     s2: trip.stage === 'in_transit' || trip.stage === 'delivered',
     s3: trip.stage === 'delivered',
     s4: trip.stage === 'delivered',
@@ -57,6 +75,15 @@ export function RiderTripScreen({
           ? r.ctaInTransit
           : r.ctaDelivered;
 
+  const progress =
+    trip.stage === 'delivered'
+      ? 0.9
+      : trip.stage === 'in_transit'
+        ? 0.65
+        : trip.stage === 'picked_up'
+          ? 0.4
+          : 0.2;
+
   return (
     <View style={styles.screen}>
       <RiderHeader
@@ -69,7 +96,9 @@ export function RiderTripScreen({
         onBack={onBack}
         onSpeakPress={() =>
           onSpeak(
-            `${lang === 'bn' ? trip.cropBn : trip.crop}, ${trip.kg} kg. ${ctaLabel}`
+            `${lang === 'bn' ? trip.cropBn : trip.crop}, ${trip.kg} ${
+              lang === 'bn' ? 'কেজি' : 'kg'
+            }. ${ctaLabel}`
           )
         }
       />
@@ -78,50 +107,69 @@ export function RiderTripScreen({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Visual Farmer -> Rider -> Buyer Route Card */}
-        <View style={styles.mapCard}>
-          <View style={styles.routeLine}>
-            <View style={styles.pinBox}>
-              <MapPin color={RIDER_COLORS.teal} size={16} strokeWidth={2.3} />
-              <Text style={styles.pinText}>{r.farmLabel}</Text>
-            </View>
+        {/* Mapbox-powered Farmer -> Rider -> Buyer Route Card + Street Directions */}
+        <RouteMapCard
+          lang={lang}
+          badgeLabel={
+            lang === 'bn'
+              ? `${trip.farmerNameBn} → ${trip.buyerNameBn}`
+              : `${trip.farmerName} → ${trip.buyerName}`
+          }
+          originLabel={r.farmLabel}
+          destinationLabel={r.storeLabel}
+          distanceLabel={`${formatNumber(trip.distanceKm)} ${lang === 'bn' ? 'কিমি' : 'km'}`}
+          accentColor={RIDER_COLORS.teal}
+          softColor={RIDER_COLORS.surfaceTint}
+          borderColor={RIDER_COLORS.border}
+          riderCoords={location.coords}
+          progress={progress}
+          showDirections={trip.stage !== 'delivered'}
+          onSpeakDirection={onSpeak}
+        />
 
-            <View style={styles.trackLine}>
-              <View style={styles.dash} />
-              <View style={styles.truckDot}>
-                <Truck color={RIDER_COLORS.white} size={15} strokeWidth={2.3} />
-              </View>
-              <View style={styles.dash} />
-            </View>
+        {/* Rider Pickup / Delivery Date & Time */}
+        <DateTimeSchedulePicker
+          lang={lang}
+          value={tripSchedule}
+          onChange={(next) => {
+            setTripSchedule(next);
+            onUpdateSchedule(trip.id, next.en, next.bn);
+          }}
+          title={
+            lang === 'bn'
+              ? 'পিকআপ ও ডেলিভারির সময়সূচি'
+              : 'Pickup & Delivery Schedule'
+          }
+          accentColor={RIDER_COLORS.teal}
+          softColor={RIDER_COLORS.surfaceTint}
+          borderColor={RIDER_COLORS.border}
+        />
 
-            <View style={styles.pinBoxDark}>
-              <MapPin color={RIDER_COLORS.white} size={16} strokeWidth={2.3} />
-              <Text style={styles.pinTextLight}>{r.storeLabel}</Text>
-            </View>
-          </View>
-
-          <View style={styles.routeInfoRow}>
-            <Text style={styles.routeInfoText}>
-              {lang === 'bn' ? trip.farmerNameBn : trip.farmerName} →{' '}
-              {lang === 'bn' ? trip.buyerNameBn : trip.buyerName}
-            </Text>
-            <Text style={styles.routeDistance}>
-              {formatNumber(trip.distanceKm)} {lang === 'bn' ? 'কিমি' : 'km'}
-            </Text>
-          </View>
-        </View>
-
-        {/* QR Crate Verification Strip */}
-        <View style={styles.qrCard}>
-          <View style={styles.qrIcon}>
-            <QrCode color={RIDER_COLORS.teal} size={24} strokeWidth={2.1} />
-          </View>
-          <View style={styles.qrTextCol}>
-            <Text style={styles.qrTitle}>{r.qrLabel}</Text>
-            <Text style={styles.qrSub}>{r.qrSub}</Text>
-          </View>
-          <Text style={styles.feeBadge}>{formatCurrency(trip.fee)}</Text>
-        </View>
+        {/* Valid QR Crate Verification */}
+        <QrVerifyBox
+          lang={lang}
+          orderId={trip.id}
+          crop={trip.crop}
+          kg={trip.kg}
+          lotCode={trip.lotCode}
+          qrPayload={trip.qrPayload}
+          isVerified={Boolean(trip.riderQrVerified)}
+          verifiedAt={trip.riderQrVerifiedAt}
+          accentColor={RIDER_COLORS.teal}
+          softColor={RIDER_COLORS.surfaceTint}
+          borderColor={RIDER_COLORS.border}
+          title={
+            lang === 'bn'
+              ? `লট QR যাচাই • ${formatCurrency(trip.fee)}`
+              : `Lot QR Verification • ${formatCurrency(trip.fee)}`
+          }
+          subtitle={r.qrSub}
+          showQrPreview
+          onVerifySuccess={async () => {
+            setQrGateWarn(false);
+            await onVerifyQr(trip.id);
+          }}
+        />
 
         {/* 4-Step Transport Form */}
         <View style={styles.card}>
@@ -169,6 +217,16 @@ export function RiderTripScreen({
           </TouchableOpacity>
         </View>
 
+        {qrGateWarn && trip.stage === 'assigned' && !trip.riderQrVerified ? (
+          <View style={styles.warnBanner}>
+            <Text style={styles.warnBannerText}>
+              {lang === 'bn'
+                ? 'পণ্য তোলার আগে উপরে লট QR কোড যাচাই করুন।'
+                : 'Please verify the farmer lot QR code above before confirming pickup.'}
+            </Text>
+          </View>
+        ) : null}
+
         {/* Advance Transport Stage CTA */}
         <TouchableOpacity
           activeOpacity={0.88}
@@ -176,10 +234,37 @@ export function RiderTripScreen({
             styles.primaryBtn,
             trip.stage === 'delivered' && styles.primaryBtnDone,
           ]}
-          onPress={() => onAdvanceStage(trip.id)}
+          onPress={() => {
+            if (trip.stage === 'assigned' && !trip.riderQrVerified) {
+              setQrGateWarn(true);
+              return;
+            }
+            setQrGateWarn(false);
+            onAdvanceStage(trip.id);
+          }}
         >
           <Text style={styles.primaryBtnText}>{ctaLabel}</Text>
         </TouchableOpacity>
+
+        {trip.stage === 'delivered' ? (
+          <RatingReviewCard
+            lang={lang}
+            title={
+              lang === 'bn'
+                ? 'ক্রেতা / দোকানের অভিজ্ঞতা মূল্যায়ন করুন'
+                : 'Rate Buyer / Store Handover'
+            }
+            subtitle={
+              lang === 'bn'
+                ? `${trip.buyerNameBn} • ডেলিভারি গ্রহণ ও আচরণ সম্পর্কে জানান`
+                : `${trip.buyerName} • Share feedback on drop-off & receiving`
+            }
+            accentColor={RIDER_COLORS.teal}
+            softColor={RIDER_COLORS.surfaceTint}
+            borderColor={RIDER_COLORS.border}
+            onSubmit={(rating, comment) => onSubmitReview(trip, rating, comment)}
+          />
+        ) : null}
       </ScrollView>
     </View>
   );
@@ -370,5 +455,18 @@ const styles = StyleSheet.create({
     color: RIDER_COLORS.white,
     fontSize: 15,
     fontWeight: '800',
+  },
+  warnBanner: {
+    backgroundColor: '#FEF2F2',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  warnBannerText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#B91C1C',
   },
 });

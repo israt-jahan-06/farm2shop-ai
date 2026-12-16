@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Image,
   Linking,
@@ -15,7 +15,6 @@ import {
   MapPin,
   Package,
   Phone,
-  QrCode,
   RotateCcw,
   Truck,
   Volume2,
@@ -25,11 +24,17 @@ import {
 import {
   cardShadow,
   COLORS,
+  DateTimeSchedulePicker,
+  generateLotQrData,
+  getDefaultScheduleSelection,
   getOrderDisplay,
   Language,
   Order,
   OrderStatus,
   PRODUCT_IMAGES,
+  QrCodeSvg,
+  RatingReviewCard,
+  ScheduleSelection,
   TRANSLATIONS,
 } from '@krishi/shared';
 import { ScreenHeader } from '../components/ScreenHeader';
@@ -45,7 +50,6 @@ type OrdersScreenProps = {
   lang: Language;
   activeTab: OrdersSubTab;
   orders: Order[];
-  featuredOrderStatus: OrderStatus;
   orderPrepared: boolean;
   handoverDone: boolean;
   isSpeaking: boolean;
@@ -53,11 +57,9 @@ type OrdersScreenProps = {
   onChangeLang: (lang: Language) => void;
   onBack: () => void;
   onSpeak: (text: string) => void;
-  onAcceptFeatured: () => void;
-  onDeclineFeatured: () => void;
-  onUndoFeatured: () => void;
-  onMarkPrepared: () => void;
-  onCompleteHandover: () => void;
+  onMarkPrepared: (order?: Order, schedule?: ScheduleSelection) => void;
+  onCompleteHandover: (order: Order) => void;
+  onSubmitRiderReview: (order: Order, rating: number, comment: string) => Promise<void>;
   onUpdateOrder: (id: string, status: OrderStatus) => void;
   onGoToMoney: () => void;
 };
@@ -66,7 +68,6 @@ export function OrdersScreen({
   lang,
   activeTab,
   orders,
-  featuredOrderStatus,
   orderPrepared,
   handoverDone,
   isSpeaking,
@@ -74,11 +75,9 @@ export function OrdersScreen({
   onChangeLang,
   onBack,
   onSpeak,
-  onAcceptFeatured,
-  onDeclineFeatured,
-  onUndoFeatured,
   onMarkPrepared,
   onCompleteHandover,
+  onSubmitRiderReview,
   onUpdateOrder,
   onGoToMoney,
 }: OrdersScreenProps) {
@@ -87,7 +86,15 @@ export function OrdersScreen({
   const nCopy = copy.newOrder;
   const pCopy = copy.prepare;
   const hCopy = copy.handover;
-  const pendingCount = orders.filter((o) => o.status === 'pending').length;
+  const pendingOrders = orders.filter((o) => o.status === 'pending');
+  const pendingCount = pendingOrders.length;
+  const activePending = pendingOrders[0] ?? null;
+  const activeAccepted = orders.find((o) => o.status === 'accepted') ?? null;
+  const pendingDisplay = activePending ? getOrderDisplay(activePending, lang) : null;
+  const acceptedDisplay = activeAccepted ? getOrderDisplay(activeAccepted, lang) : null;
+  const [pickupSchedule, setPickupSchedule] = useState<ScheduleSelection>(() =>
+    getDefaultScheduleSelection(1)
+  );
 
   const headerConfig = (() => {
     switch (activeTab) {
@@ -170,296 +177,345 @@ export function OrdersScreen({
         showsVerticalScrollIndicator={false}
       >
         {/* 04 • New Order */}
-        {activeTab === 'new' && (
-          <>
-            <TouchableOpacity
-              activeOpacity={0.84}
-              style={styles.audioPillBar}
-              onPress={() => onSpeak(nCopy.fullSpeech)}
-            >
-              <Volume2 color={COLORS.primaryDark} size={20} strokeWidth={2.2} />
-              <Text style={styles.audioPillText}>{nCopy.listenOrder}</Text>
-            </TouchableOpacity>
+        {activeTab === 'new' &&
+          (activePending && pendingDisplay ? (
+            <>
+              <TouchableOpacity
+                activeOpacity={0.84}
+                style={styles.audioPillBar}
+                onPress={() =>
+                  onSpeak(
+                    t.itemSpeech(
+                      pendingDisplay.crop,
+                      formatFarmerNumber(activePending.kg, lang),
+                      pendingDisplay.shop,
+                      activePending.payout,
+                      pendingDisplay.time
+                    )
+                  )
+                }
+              >
+                <Volume2 color={COLORS.primaryDark} size={20} strokeWidth={2.2} />
+                <Text style={styles.audioPillText}>{nCopy.listenOrder}</Text>
+              </TouchableOpacity>
 
-            <View style={styles.detailCard}>
-              <Image
-                source={PRODUCT_IMAGES.tomato}
-                style={styles.heroCropImg}
-                resizeMode="cover"
-              />
+              <View style={styles.detailCard}>
+                <Image
+                  source={PRODUCT_IMAGES[activePending.productId]}
+                  style={styles.heroCropImg}
+                  resizeMode="cover"
+                />
 
-              <View style={styles.newOrderCropRow}>
-                <View style={styles.newOrderCropCol}>
-                  <Text style={styles.newOrderCrop}>{nCopy.cropName}</Text>
-                  <Text style={styles.newOrderWeight}>{nCopy.weight}</Text>
-                </View>
-                <Text style={styles.newOrderRate}>{nCopy.ratePerKg}</Text>
-              </View>
-
-              <View style={styles.payoutHighlightBar}>
-                <Text style={styles.payoutHighlightLabel}>
-                  {nCopy.youWillGet}
-                </Text>
-                <Text style={styles.payoutHighlightValue}>
-                  {nCopy.payoutAmount}
-                </Text>
-              </View>
-
-              <View style={styles.infoList}>
-                <View style={styles.infoRow}>
-                  <View style={styles.infoIconBox}>
-                    <Clock color={COLORS.primaryDark} size={18} strokeWidth={2.2} />
-                  </View>
-                  <View style={styles.infoTextCol}>
-                    <Text style={styles.infoTitle}>{nCopy.pickupWhenTitle}</Text>
-                    <Text style={styles.infoSub}>{nCopy.pickupWhenSub}</Text>
-                  </View>
-                </View>
-
-                <View style={styles.infoRow}>
-                  <View style={styles.infoIconBox}>
-                    <MapPin color={COLORS.primaryDark} size={18} strokeWidth={2.2} />
-                  </View>
-                  <View style={styles.infoTextCol}>
-                    <Text style={styles.infoTitle}>{nCopy.buyerWhereTitle}</Text>
-                    <Text style={styles.infoSub}>{nCopy.buyerWhereSub}</Text>
-                  </View>
-                </View>
-              </View>
-            </View>
-
-            {featuredOrderStatus === 'pending' ? (
-              <>
-                <View style={styles.newOrderActions}>
-                  <TouchableOpacity
-                    activeOpacity={0.86}
-                    style={styles.acceptPrimaryBtn}
-                    onPress={onAcceptFeatured}
-                  >
-                    <Check color={COLORS.white} size={20} strokeWidth={2.5} />
-                    <Text style={styles.acceptPrimaryText}>
-                      {nCopy.acceptBtn}
+                <View style={styles.newOrderCropRow}>
+                  <View style={styles.newOrderCropCol}>
+                    <Text style={styles.newOrderCrop}>{pendingDisplay.crop}</Text>
+                    <Text style={styles.newOrderWeight}>
+                      {formatFarmerNumber(activePending.kg, lang)} {t.kgUnit}
                     </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    activeOpacity={0.84}
-                    style={styles.declineSoftBtn}
-                    onPress={onDeclineFeatured}
-                  >
-                    <Text style={styles.declineSoftText}>
-                      {nCopy.declineBtn}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-
-                <Text style={styles.warnNote}>{nCopy.reassurance}</Text>
-              </>
-            ) : featuredOrderStatus === 'accepted' ? (
-              <View style={styles.statusNoticeCard}>
-                <View style={styles.statusNoticeRow}>
-                  <CheckCircle2
-                    color={COLORS.primary}
-                    size={20}
-                    strokeWidth={2.3}
-                  />
-                  <Text style={styles.statusNoticeText}>
-                    {nCopy.acceptedBadge}
+                  </View>
+                  <Text style={styles.newOrderRate}>
+                    {formatFarmerCurrency(
+                      Math.round(activePending.payout / Math.max(1, activePending.kg)),
+                      lang
+                    )}
+                    /{t.kgUnit}
                   </Text>
                 </View>
+
+                <View style={styles.payoutHighlightBar}>
+                  <Text style={styles.payoutHighlightLabel}>
+                    {nCopy.youWillGet}
+                  </Text>
+                  <Text style={styles.payoutHighlightValue}>
+                    {formatFarmerCurrency(activePending.payout, lang)}
+                  </Text>
+                </View>
+
+                <View style={styles.infoList}>
+                  <View style={styles.infoRow}>
+                    <View style={styles.infoIconBox}>
+                      <Clock color={COLORS.primaryDark} size={18} strokeWidth={2.2} />
+                    </View>
+                    <View style={styles.infoTextCol}>
+                      <Text style={styles.infoTitle}>{pendingDisplay.time}</Text>
+                      <Text style={styles.infoSub}>{nCopy.pickupWhenSub}</Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.infoRow}>
+                    <View style={styles.infoIconBox}>
+                      <MapPin color={COLORS.primaryDark} size={18} strokeWidth={2.2} />
+                    </View>
+                    <View style={styles.infoTextCol}>
+                      <Text style={styles.infoTitle}>{pendingDisplay.shop}</Text>
+                      <Text style={styles.infoSub}>{nCopy.buyerWhereTitle}</Text>
+                    </View>
+                  </View>
+                </View>
+              </View>
+
+              <View style={styles.newOrderActions}>
                 <TouchableOpacity
                   activeOpacity={0.86}
-                  style={styles.handoverBtn}
-                  onPress={() => onChangeTab('prepare')}
+                  style={styles.acceptPrimaryBtn}
+                  onPress={() => {
+                    onUpdateOrder(activePending.id, 'accepted');
+                    onChangeTab('prepare');
+                  }}
                 >
-                  <Text style={styles.handoverBtnText}>
-                    {nCopy.goPrepareBtn}
-                  </Text>
+                  <Check color={COLORS.white} size={20} strokeWidth={2.5} />
+                  <Text style={styles.acceptPrimaryText}>{nCopy.acceptBtn}</Text>
                 </TouchableOpacity>
-              </View>
-            ) : (
-              <View style={styles.declinedCard}>
-                <Text style={styles.declinedTitle}>{nCopy.declinedTitle}</Text>
-                <Text style={styles.declinedSub}>{nCopy.declinedSub}</Text>
+
                 <TouchableOpacity
                   activeOpacity={0.84}
-                  style={styles.undoOutlineBtn}
-                  onPress={onUndoFeatured}
+                  style={styles.declineSoftBtn}
+                  onPress={() => onUpdateOrder(activePending.id, 'rejected')}
                 >
-                  <RotateCcw
-                    color={COLORS.primaryDark}
-                    size={16}
-                    strokeWidth={2.2}
-                  />
-                  <Text style={styles.undoOutlineText}>{nCopy.undoBtn}</Text>
+                  <Text style={styles.declineSoftText}>{nCopy.declineBtn}</Text>
                 </TouchableOpacity>
               </View>
-            )}
-          </>
-        )}
+
+              <Text style={styles.warnNote}>{nCopy.reassurance}</Text>
+            </>
+          ) : (
+            <View style={styles.emptyCard}>
+              <CheckCircle2 color={COLORS.primary} size={38} strokeWidth={1.8} />
+              <Text style={styles.emptyTitle}>
+                {lang === 'bn' ? 'নতুন কোনো অর্ডার নেই' : 'No pending orders'}
+              </Text>
+              <Text style={styles.emptySub}>
+                {lang === 'bn'
+                  ? 'ক্রেতা অর্ডার দিলে এখানে দেখা যাবে।'
+                  : 'New buyer orders will appear here in real time.'}
+              </Text>
+            </View>
+          ))}
 
         {/* 05 • Prepare for Pickup */}
-        {activeTab === 'prepare' && (
-          <>
-            <TouchableOpacity
-              activeOpacity={0.84}
-              style={styles.vanBanner}
-              onPress={() => onSpeak(pCopy.speech)}
-            >
-              <View style={styles.vanTextCol}>
-                <Text style={styles.vanLabel}>{pCopy.vanArrivesLabel}</Text>
-                <Text style={styles.vanTime}>{pCopy.vanArrivesTime}</Text>
-              </View>
-              <View style={styles.vanSpeakerBtn}>
-                <Volume2 color={COLORS.primaryDark} size={20} strokeWidth={2.2} />
-              </View>
-            </TouchableOpacity>
+        {activeTab === 'prepare' &&
+          (activeAccepted && acceptedDisplay ? (
+            <>
+              <TouchableOpacity
+                activeOpacity={0.84}
+                style={styles.vanBanner}
+                onPress={() => onSpeak(pCopy.speech)}
+              >
+                <View style={styles.vanTextCol}>
+                  <Text style={styles.vanLabel}>{pCopy.vanArrivesLabel}</Text>
+                  <Text style={styles.vanTime}>{acceptedDisplay.time}</Text>
+                </View>
+                <View style={styles.vanSpeakerBtn}>
+                  <Volume2 color={COLORS.primaryDark} size={20} strokeWidth={2.2} />
+                </View>
+              </TouchableOpacity>
 
-            <View style={styles.detailCard}>
-              <Image
-                source={PRODUCT_IMAGES.tomato}
-                style={styles.prepareHeroImg}
-                resizeMode="cover"
+              <View style={styles.detailCard}>
+                <Image
+                  source={PRODUCT_IMAGES[activeAccepted.productId]}
+                  style={styles.prepareHeroImg}
+                  resizeMode="cover"
+                />
+
+                <View style={styles.prepareTextCol}>
+                  <Text style={styles.prepareTitle}>
+                    {acceptedDisplay.crop} • {formatFarmerNumber(activeAccepted.kg, lang)}{' '}
+                    {t.kgUnit}
+                  </Text>
+                  <Text style={styles.prepareSub}>{acceptedDisplay.shop}</Text>
+                </View>
+
+                <View style={styles.prepareChecks}>
+                  <View style={styles.checkRow}>
+                    <Check color={COLORS.primary} size={18} strokeWidth={2.5} />
+                    <Text style={styles.checkText}>{pCopy.check1}</Text>
+                  </View>
+                  <View style={styles.checkRow}>
+                    <Package color={COLORS.primary} size={18} strokeWidth={2.2} />
+                    <Text style={styles.checkText}>{pCopy.check2}</Text>
+                  </View>
+                </View>
+              </View>
+
+              <DateTimeSchedulePicker
+                lang={lang}
+                value={pickupSchedule}
+                onChange={setPickupSchedule}
+                title={
+                  lang === 'bn'
+                    ? 'পিকআপের তারিখ ও সময় ঠিক করুন'
+                    : 'Set Pickup Date & Time'
+                }
+                accentColor={COLORS.primaryDark}
+                softColor={COLORS.surfaceMuted}
+                borderColor={COLORS.border}
               />
 
-              <View style={styles.prepareTextCol}>
-                <Text style={styles.prepareTitle}>
-                  {pCopy.crateSummaryTitle}
+              <TouchableOpacity
+                activeOpacity={0.86}
+                style={[
+                  styles.handoverBtn,
+                  orderPrepared && styles.handoverBtnDone,
+                ]}
+                onPress={
+                  orderPrepared
+                    ? () => onChangeTab('handover')
+                    : () => onMarkPrepared(activeAccepted, pickupSchedule)
+                }
+              >
+                <Check color={COLORS.white} size={20} strokeWidth={2.5} />
+                <Text style={styles.handoverBtnText}>
+                  {orderPrepared ? pCopy.readyDoneBtn : pCopy.readyBtn}
                 </Text>
-                <Text style={styles.prepareSub}>{pCopy.crateSummarySub}</Text>
-              </View>
+              </TouchableOpacity>
 
-              <View style={styles.prepareChecks}>
-                <View style={styles.checkRow}>
-                  <Check color={COLORS.primary} size={18} strokeWidth={2.5} />
-                  <Text style={styles.checkText}>{pCopy.check1}</Text>
-                </View>
-                <View style={styles.checkRow}>
-                  <Package color={COLORS.primary} size={18} strokeWidth={2.2} />
-                  <Text style={styles.checkText}>{pCopy.check2}</Text>
-                </View>
-              </View>
-            </View>
-
-            <View style={styles.driverCard}>
-              <View style={styles.driverAvatarLarge}>
-                <Truck color={COLORS.primaryDark} size={24} strokeWidth={2.2} />
-              </View>
-              <View style={styles.driverCardCol}>
-                <Text style={styles.driverName}>{pCopy.driverNameRole}</Text>
-                <Text style={styles.driverMeta}>
-                  {pCopy.driverVehiclePlace}
-                </Text>
-                <Text style={styles.driverCallHint}>
-                  {pCopy.driverCallNote}
-                </Text>
-              </View>
-            </View>
-
-            <TouchableOpacity
-              activeOpacity={0.86}
-              style={[
-                styles.handoverBtn,
-                orderPrepared && styles.handoverBtnDone,
-              ]}
-              onPress={
-                orderPrepared ? () => onChangeTab('handover') : onMarkPrepared
-              }
-            >
-              <Check color={COLORS.white} size={20} strokeWidth={2.5} />
-              <Text style={styles.handoverBtnText}>
-                {orderPrepared ? pCopy.readyDoneBtn : pCopy.readyBtn}
-              </Text>
-            </TouchableOpacity>
-
-            {orderPrepared ? (
               <TouchableOpacity
                 activeOpacity={0.82}
                 style={styles.callDriverBtn}
-                onPress={() => onChangeTab('handover')}
+                onPress={() => Linking.openURL(`tel:${FEATURED_DRIVER_PHONE}`)}
               >
-                <Text style={styles.callDriverText}>{pCopy.goHandoverBtn}</Text>
+                <Phone color={COLORS.primaryDark} size={17} strokeWidth={2.3} />
+                <Text style={styles.callDriverText}>{pCopy.callDriverBtn}</Text>
               </TouchableOpacity>
-            ) : null}
-
-            <TouchableOpacity
-              activeOpacity={0.82}
-              style={styles.callDriverBtn}
-              onPress={() => Linking.openURL(`tel:${FEATURED_DRIVER_PHONE}`)}
-            >
-              <Phone color={COLORS.primaryDark} size={17} strokeWidth={2.3} />
-              <Text style={styles.callDriverText}>{pCopy.callDriverBtn}</Text>
-            </TouchableOpacity>
-          </>
-        )}
+            </>
+          ) : (
+            <View style={styles.emptyCard}>
+              <Package color={COLORS.primary} size={38} strokeWidth={1.8} />
+              <Text style={styles.emptyTitle}>
+                {lang === 'bn'
+                  ? 'প্রস্তুত করার জন্য কোনো অর্ডার নেই'
+                  : 'No accepted orders to prepare'}
+              </Text>
+              <Text style={styles.emptySub}>
+                {lang === 'bn'
+                  ? 'প্রথমে একটি নতুন অর্ডার গ্রহণ করুন।'
+                  : 'Accept a pending order first.'}
+              </Text>
+            </View>
+          ))}
 
         {/* 06 • Tracked Handover */}
-        {activeTab === 'handover' && (
-          <View style={styles.handoverOuterCard}>
-            <View style={styles.driverBanner}>
-              <View style={styles.driverAvatar}>
-                <Truck color={COLORS.primary} size={22} strokeWidth={2.2} />
-              </View>
-              <View style={styles.driverInfo}>
-                <Text style={styles.driverTitle}>{hCopy.driverTitle}</Text>
-                <Text style={styles.driverSub}>{hCopy.driverSub}</Text>
-              </View>
-            </View>
+        {activeTab === 'handover' &&
+          (activeAccepted && acceptedDisplay ? (
+            (() => {
+              const qrData = generateLotQrData({
+                orderId: activeAccepted.id,
+                crop: activeAccepted.crop,
+                kg: activeAccepted.kg,
+              });
+              const resolvedLotCode = activeAccepted.lotCode || qrData.lotCode;
+              const resolvedQrPayload = activeAccepted.qrPayload || qrData.qrPayload;
+              const isHandedOver =
+                handoverDone || Boolean(activeAccepted.farmerHandedOverAt);
 
-            <View style={styles.qrCard}>
-              <View style={styles.qrLeftCol}>
-                <View style={styles.qrBox}>
-                  <QrCode color={COLORS.text} size={66} strokeWidth={1.8} />
+              return (
+                <View style={styles.handoverOuterCard}>
+                  <View style={styles.driverBanner}>
+                    <View style={styles.driverAvatar}>
+                      <Truck color={COLORS.primary} size={22} strokeWidth={2.2} />
+                    </View>
+                    <View style={styles.driverInfo}>
+                      <Text style={styles.driverTitle}>{acceptedDisplay.shop}</Text>
+                      <Text style={styles.driverSub}>{acceptedDisplay.time}</Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.qrCard}>
+                    <View style={styles.qrLeftCol}>
+                      <QrCodeSvg
+                        value={resolvedQrPayload}
+                        size={122}
+                        color={COLORS.text}
+                        caption={resolvedLotCode}
+                      />
+                    </View>
+
+                    <View style={styles.qrRightCol}>
+                      <Text style={styles.qrCrateTitle}>{acceptedDisplay.crop}</Text>
+                      <Text style={styles.qrWeight}>
+                        {formatFarmerNumber(activeAccepted.kg, lang)} {t.kgUnit}
+                      </Text>
+                      <Text style={styles.qrLot}>{resolvedLotCode}</Text>
+                      <Text style={styles.qrNote}>{hCopy.qrNote}</Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.checkCard}>
+                    <View style={styles.checkRow}>
+                      <Check color={COLORS.primary} size={17} strokeWidth={2.4} />
+                      <Text style={styles.checkText}>{hCopy.check1}</Text>
+                    </View>
+                    <View style={styles.checkRow}>
+                      <Check color={COLORS.primary} size={17} strokeWidth={2.4} />
+                      <Text style={styles.checkText}>{hCopy.check2}</Text>
+                    </View>
+                  </View>
+
+                  <TouchableOpacity
+                    activeOpacity={0.86}
+                    style={[
+                      styles.handoverBtn,
+                      isHandedOver && styles.handoverBtnDone,
+                    ]}
+                    onPress={() => onCompleteHandover(activeAccepted)}
+                  >
+                    <Check color={COLORS.white} size={19} strokeWidth={2.5} />
+                    <Text style={styles.handoverBtnText}>
+                      {isHandedOver ? hCopy.confirmedBtn : hCopy.confirmBtn}
+                    </Text>
+                  </TouchableOpacity>
+
+                  {isHandedOver ? (
+                    <>
+                      <TouchableOpacity
+                        activeOpacity={0.82}
+                        style={styles.viewMoneyBtn}
+                        onPress={onGoToMoney}
+                      >
+                        <Text style={styles.viewMoneyText}>{hCopy.viewMoneyBtn}</Text>
+                      </TouchableOpacity>
+
+                      <RatingReviewCard
+                        lang={lang}
+                        title={
+                          lang === 'bn'
+                            ? 'চালকের সংগ্রহ অভিজ্ঞতা মূল্যায়ন করুন'
+                            : 'Rate Rider Pickup Experience'
+                        }
+                        subtitle={
+                          lang === 'bn'
+                            ? 'সময়মতো আসা ও ক্রেট যত্নে নেওয়া সম্পর্কে জানান'
+                            : 'Share feedback on pickup timing and crate handling'
+                        }
+                        accentColor={COLORS.primaryDark}
+                        softColor={COLORS.surfaceMuted}
+                        borderColor={COLORS.border}
+                        onSubmit={(rating, comment) =>
+                          onSubmitRiderReview(activeAccepted, rating, comment)
+                        }
+                      />
+                    </>
+                  ) : (
+                    <Text style={styles.warnNote}>{hCopy.warnNote}</Text>
+                  )}
                 </View>
-                <Text style={styles.qrCaption}>{hCopy.sampleQr}</Text>
-              </View>
-
-              <View style={styles.qrRightCol}>
-                <Text style={styles.qrCrateTitle}>{hCopy.crateInfo}</Text>
-                <Text style={styles.qrWeight}>{hCopy.totalWeight}</Text>
-                <Text style={styles.qrLot}>{hCopy.lotCode}</Text>
-                <Text style={styles.qrNote}>{hCopy.qrNote}</Text>
-              </View>
-            </View>
-
-            <View style={styles.checkCard}>
-              <View style={styles.checkRow}>
-                <Check color={COLORS.primary} size={17} strokeWidth={2.4} />
-                <Text style={styles.checkText}>{hCopy.check1}</Text>
-              </View>
-              <View style={styles.checkRow}>
-                <Check color={COLORS.primary} size={17} strokeWidth={2.4} />
-                <Text style={styles.checkText}>{hCopy.check2}</Text>
-              </View>
-            </View>
-
-            <TouchableOpacity
-              activeOpacity={0.86}
-              style={[
-                styles.handoverBtn,
-                handoverDone && styles.handoverBtnDone,
-              ]}
-              onPress={onCompleteHandover}
-            >
-              <Check color={COLORS.white} size={19} strokeWidth={2.5} />
-              <Text style={styles.handoverBtnText}>
-                {handoverDone ? hCopy.confirmedBtn : hCopy.confirmBtn}
+              );
+            })()
+          ) : (
+            <View style={styles.emptyCard}>
+              <Truck color={COLORS.primary} size={38} strokeWidth={1.8} />
+              <Text style={styles.emptyTitle}>
+                {lang === 'bn'
+                  ? 'হস্তান্তরের জন্য কোনো অর্ডার নেই'
+                  : 'No orders ready for handover'}
               </Text>
-            </TouchableOpacity>
-
-            {handoverDone ? (
-              <TouchableOpacity
-                activeOpacity={0.82}
-                style={styles.viewMoneyBtn}
-                onPress={onGoToMoney}
-              >
-                <Text style={styles.viewMoneyText}>{hCopy.viewMoneyBtn}</Text>
-              </TouchableOpacity>
-            ) : (
-              <Text style={styles.warnNote}>{hCopy.warnNote}</Text>
-            )}
-          </View>
-        )}
+              <Text style={styles.emptySub}>
+                {lang === 'bn'
+                  ? 'অর্ডার গ্রহণ করে প্রস্তুত করলে এখানে আসবে।'
+                  : 'Accepted orders appear here for handover.'}
+              </Text>
+            </View>
+          ))}
 
         {/* All Orders List (large crop banners, clean borderless styling) */}
         {activeTab === 'all' &&

@@ -3,10 +3,9 @@ import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-nati
 import { TrendingDown, Volume2 } from 'lucide-react-native';
 import {
   BUYER_COLORS,
-  BUYER_DAILY_SPEND,
-  BUYER_STORE,
   BUYER_TRANSLATIONS,
   buyerCardShadow,
+  BuyerOrder,
   formatCurrency,
   formatNumber,
   Language,
@@ -15,6 +14,7 @@ import { BuyerHeader } from '../components/BuyerHeader';
 
 type BuyerInsightsScreenProps = {
   lang: Language;
+  orders: BuyerOrder[];
   isSpeaking: boolean;
   onChangeLang: (lang: Language) => void;
   onMicPress: () => void;
@@ -23,14 +23,26 @@ type BuyerInsightsScreenProps = {
 
 export function BuyerInsightsScreen({
   lang,
+  orders,
   isSpeaking,
   onChangeLang,
   onMicPress,
   onSpeak,
 }: BuyerInsightsScreenProps) {
   const t = BUYER_TRANSLATIONS[lang].insights;
-  const maxSpend = Math.max(...BUYER_DAILY_SPEND.map((d) => d.amount));
-  const speechText = t.reportSpeech(BUYER_STORE.weeklySpend, BUYER_STORE.onTimeRate);
+  const totalSpend = orders.reduce((sum, o) => sum + o.total, 0);
+  const completedCount = orders.filter((o) => o.status === 'completed').length;
+  const onTimeRate =
+    orders.length > 0 ? Math.round((completedCount / orders.length) * 100) : 0;
+
+  const chartItems = orders.slice(0, 7).map((o, idx) => ({
+    key: o.id,
+    label: o.code,
+    amount: o.total,
+    active: idx === 0,
+  }));
+  const maxSpend = Math.max(1, ...chartItems.map((d) => d.amount));
+  const speechText = t.reportSpeech(totalSpend, onTimeRate);
 
   return (
     <View style={styles.screen}>
@@ -51,61 +63,71 @@ export function BuyerInsightsScreen({
           <Text style={styles.pageSub}>{t.subtitle}</Text>
         </View>
 
-        {/* Dark Primary (#08233F) Weekly Spend Hero */}
+        {/* Dark Primary (#08233F) Total Spend Hero */}
         <View style={styles.heroCard}>
           <Text style={styles.heroLabel}>{t.weekSpendLabel}</Text>
-          <Text style={styles.heroAmount}>
-            {formatCurrency(BUYER_STORE.weeklySpend)}
+          <Text style={styles.heroAmount}>{formatCurrency(totalSpend)}</Text>
+          <Text style={styles.heroSub}>
+            {lang === 'bn'
+              ? `মোট ${formatNumber(orders.length)}টি অর্ডার`
+              : `${formatNumber(orders.length)} total orders`}
           </Text>
-          <Text style={styles.heroSub}>{t.lowerNote}</Text>
         </View>
 
-        {/* 7-Day Daily Spend Bar Chart */}
+        {/* Order Spend Bar Chart */}
         <View style={styles.card}>
           <Text style={styles.cardTitle}>{t.dailySpend}</Text>
 
-          <View style={styles.chartRow}>
-            {BUYER_DAILY_SPEND.map((item) => {
-              const heightPct = Math.max(
-                18,
-                Math.round((item.amount / maxSpend) * 100)
-              );
-              return (
-                <View key={item.day} style={styles.barCol}>
-                  <View style={styles.barTrack}>
-                    <View
+          {chartItems.length === 0 ? (
+            <Text style={styles.pageSub}>
+              {lang === 'bn'
+                ? 'অর্ডার তৈরি হলে খরচ এখানে দেখা যাবে।'
+                : 'Spend breakdown appears once orders are placed.'}
+            </Text>
+          ) : (
+            <View style={styles.chartRow}>
+              {chartItems.map((item) => {
+                const heightPct = Math.max(
+                  18,
+                  Math.round((item.amount / maxSpend) * 100)
+                );
+                return (
+                  <View key={item.key} style={styles.barCol}>
+                    <View style={styles.barTrack}>
+                      <View
+                        style={[
+                          styles.barFill,
+                          { height: `${heightPct}%` },
+                          item.active && styles.barFillActive,
+                        ]}
+                      />
+                    </View>
+                    <Text
                       style={[
-                        styles.barFill,
-                        { height: `${heightPct}%` },
-                        item.active && styles.barFillActive,
+                        styles.dayLabel,
+                        item.active && styles.dayLabelActive,
                       ]}
-                    />
+                    >
+                      {item.label}
+                    </Text>
                   </View>
-                  <Text
-                    style={[
-                      styles.dayLabel,
-                      item.active && styles.dayLabelActive,
-                    ]}
-                  >
-                    {lang === 'bn' ? item.dayBn : item.day}
-                  </Text>
-                </View>
-              );
-            })}
-          </View>
+                );
+              })}
+            </View>
+          )}
         </View>
 
         {/* 2 Metric Tiles */}
         <View style={styles.metricsRow}>
           <View style={styles.metricCard}>
             <Text style={styles.metricLabel}>{t.onTime}</Text>
-            <Text style={styles.metricVal}>
-              {formatNumber(BUYER_STORE.onTimeRate)}%
-            </Text>
+            <Text style={styles.metricVal}>{formatNumber(onTimeRate)}%</Text>
           </View>
           <View style={styles.metricCard}>
             <Text style={styles.metricLabel}>{t.quality}</Text>
-            <Text style={styles.metricVal}>{BUYER_STORE.qualityScore}%</Text>
+            <Text style={styles.metricVal}>
+              {formatNumber(completedCount)}/{formatNumber(orders.length)}
+            </Text>
           </View>
         </View>
 

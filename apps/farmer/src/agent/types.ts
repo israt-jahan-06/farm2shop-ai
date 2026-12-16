@@ -79,7 +79,6 @@ export type FarmerAppSnapshot = {
   view: Exclude<FarmerView, 'register'>;
   ordersTab: OrdersSubTab;
   moneyTab: MoneyTab;
-  featuredOrderStatus: OrderStatus;
   orderPrepared: boolean;
   handoverDone: boolean;
   disputeSubmitted: boolean;

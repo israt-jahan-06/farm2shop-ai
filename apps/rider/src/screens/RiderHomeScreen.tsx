@@ -8,7 +8,6 @@ import {
   Language,
   PRODUCT_IMAGES,
   RIDER_COLORS,
-  RIDER_PROFILE,
   RIDER_TRANSLATIONS,
   RiderTrip,
   UserProfile,
@@ -39,6 +38,9 @@ export function RiderHomeScreen({
   const h = RIDER_TRANSLATIONS[lang].home;
   const activeTrip = trips.find((t) => t.stage !== 'delivered') ?? trips[0];
   const pendingCount = trips.filter((t) => t.stage !== 'delivered').length;
+  const deliveredEarnings = trips
+    .filter((t) => t.stage === 'delivered')
+    .reduce((sum, t) => sum + t.fee, 0);
 
   const getStageLabel = (stage: RiderTrip['stage']) => {
     if (stage === 'picked_up') return h.stagePickedUp;
@@ -71,7 +73,7 @@ export function RiderHomeScreen({
           </Text>
           <Text style={styles.vehicle}>
             {profile?.vehicleInfo ||
-              (lang === 'bn' ? RIDER_PROFILE.vehicleBn : RIDER_PROFILE.vehicle)}
+              (lang === 'bn' ? 'পিকআপ ভ্যান' : 'Pickup Van')}
           </Text>
         </View>
 
@@ -84,7 +86,7 @@ export function RiderHomeScreen({
           <View style={styles.kpiCard}>
             <Text style={styles.kpiLabel}>{h.todayIncome}</Text>
             <Text style={styles.kpiValue}>
-              {formatCurrency(RIDER_PROFILE.todayEarnings)}
+              {formatCurrency(deliveredEarnings)}
             </Text>
           </View>
         </View>
@@ -149,7 +151,20 @@ export function RiderHomeScreen({
               <ArrowRight color={RIDER_COLORS.teal} size={18} strokeWidth={2.4} />
             </TouchableOpacity>
           </View>
-        ) : null}
+        ) : (
+          <View style={styles.tripCard}>
+            <View style={styles.tripBody}>
+              <Text style={styles.tripTitle}>
+                {lang === 'bn' ? 'এখনো কোনো ট্রিপ নেই' : 'No assigned trips yet'}
+              </Text>
+              <Text style={styles.tripMeta}>
+                {lang === 'bn'
+                  ? 'কৃষক অর্ডার গ্রহণ করলে এখানে ট্রিপ দেখা যাবে।'
+                  : 'Accepted farm orders will appear here automatically.'}
+              </Text>
+            </View>
+          </View>
+        )}
 
         {/* Scheduled Trips List */}
         <Text style={styles.sectionTitle}>{h.upcomingTitle}</Text>

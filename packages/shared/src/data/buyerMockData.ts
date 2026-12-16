@@ -105,9 +105,8 @@ export const BUYER_FARMER_MATCHES: FarmerMatch[] = [
 ];
 
 export const BUYER_DELIVERY_SLOTS = [
-  { en: '2 December • 8-9 AM', bn: '2 ডিসেম্বর • সকাল 8-9টা' },
-  { en: '3 December • 7-8 AM', bn: '3 ডিসেম্বর • সকাল 7-8টা' },
-  { en: 'Today • 5-6 PM', bn: 'আজ • বিকাল 5-6টা' },
+  { en: 'Tomorrow • 8:00 - 9:00 AM', bn: 'আগামীকাল • সকাল ৮:০০-৯:০০' },
+  { en: 'Today • 5:00 - 6:00 PM', bn: 'আজ • বিকাল ৫:০০-৬:০০' },
 ];
 
 export const BUYER_DAILY_SPEND = [

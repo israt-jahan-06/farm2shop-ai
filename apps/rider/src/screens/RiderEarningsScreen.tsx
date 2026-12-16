@@ -4,15 +4,19 @@ import { Star, Volume2 } from 'lucide-react-native';
 import {
   buyerCardShadow,
   formatCurrency,
+  formatNumber,
   Language,
+  OrderReview,
   RIDER_COLORS,
-  RIDER_PROFILE,
   RIDER_TRANSLATIONS,
+  RiderTrip,
 } from '@krishi/shared';
 import { RiderHeader } from '../components/RiderHeader';
 
 type RiderEarningsScreenProps = {
   lang: Language;
+  trips: RiderTrip[];
+  reviews: OrderReview[];
   isSpeaking: boolean;
   onChangeLang: (lang: Language) => void;
   onBack: () => void;
@@ -21,16 +25,23 @@ type RiderEarningsScreenProps = {
 
 export function RiderEarningsScreen({
   lang,
+  trips,
+  reviews,
   isSpeaking,
   onChangeLang,
   onBack,
   onSpeak,
 }: RiderEarningsScreenProps) {
   const e = RIDER_TRANSLATIONS[lang].earnings;
-  const speechText = e.reportSpeech(
-    RIDER_PROFILE.weeklyEarnings,
-    RIDER_PROFILE.todayEarnings
-  );
+  const deliveredTrips = trips.filter((t) => t.stage === 'delivered');
+  const pendingTrips = trips.filter((t) => t.stage !== 'delivered');
+  const deliveredEarnings = deliveredTrips.reduce((sum, t) => sum + t.fee, 0);
+  const pendingEarnings = pendingTrips.reduce((sum, t) => sum + t.fee, 0);
+  const speechText = e.reportSpeech(deliveredEarnings, pendingEarnings);
+  const avgRatingText =
+    reviews.length > 0
+      ? `${(reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length).toFixed(1)} (${formatNumber(reviews.length)})`
+      : '—';
 
   return (
     <View style={styles.screen}>
@@ -52,10 +63,10 @@ export function RiderEarningsScreen({
         <View style={styles.heroCard}>
           <Text style={styles.heroLabel}>{e.weekLabel}</Text>
           <Text style={styles.heroAmount}>
-            {formatCurrency(RIDER_PROFILE.weeklyEarnings)}
+            {formatCurrency(deliveredEarnings)}
           </Text>
           <Text style={styles.heroSub}>
-            {e.tripsNote(RIDER_PROFILE.completedWeek)}
+            {e.tripsNote(deliveredTrips.length)}
           </Text>
         </View>
 
@@ -63,24 +74,37 @@ export function RiderEarningsScreen({
           <View style={styles.row}>
             <Text style={styles.rowLabel}>{e.todayDeliveries}</Text>
             <Text style={styles.rowVal}>
-              {formatCurrency(RIDER_PROFILE.todayEarnings)}
+              {formatCurrency(deliveredEarnings)}
             </Text>
           </View>
 
           <View style={styles.row}>
-            <Text style={styles.rowLabel}>{e.fuelBonus}</Text>
+            <Text style={styles.rowLabel}>
+              {lang === 'bn' ? 'চলমান ট্রিপের ফি' : 'Pending trip fees'}
+            </Text>
             <Text style={[styles.rowVal, { color: RIDER_COLORS.teal }]}>
-              +{formatCurrency(RIDER_PROFILE.fuelBonus)}
+              +{formatCurrency(pendingEarnings)}
             </Text>
           </View>
 
           <View style={styles.divider} />
 
           <View style={styles.row}>
+            <Text style={styles.rowLabel}>
+              {lang === 'bn' ? 'মোট সম্পন্ন ট্রিপ' : 'Completed trips'}
+            </Text>
+            <View style={styles.ratingRow}>
+              <Text style={styles.rowVal}>
+                {formatNumber(deliveredTrips.length)} / {formatNumber(trips.length)}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.row}>
             <Text style={styles.rowLabel}>{e.ratingLabel}</Text>
             <View style={styles.ratingRow}>
               <Star color={RIDER_COLORS.teal} fill={RIDER_COLORS.teal} size={15} />
-              <Text style={styles.rowVal}>{RIDER_PROFILE.rating} / 5</Text>
+              <Text style={styles.rowVal}>{avgRatingText}</Text>
             </View>
           </View>
         </View>
@@ -143,33 +167,32 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   rowLabel: {
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 13.5,
+    fontWeight: '600',
     color: RIDER_COLORS.textSecondary,
   },
   rowVal: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '800',
     color: RIDER_COLORS.text,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: RIDER_COLORS.border,
   },
   ratingRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
   },
-  divider: {
-    height: 1,
-    backgroundColor: RIDER_COLORS.border,
-  },
   primaryBtn: {
     backgroundColor: RIDER_COLORS.teal,
-    height: 52,
-    borderRadius: 26,
+    borderRadius: 18,
+    height: 54,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 9,
-    ...buyerCardShadow,
+    gap: 8,
   },
   primaryBtnText: {
     color: RIDER_COLORS.white,

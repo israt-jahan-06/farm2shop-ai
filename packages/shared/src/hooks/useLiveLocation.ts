@@ -6,6 +6,7 @@ export type LiveLocationState = {
   labelBn: string;
   labelEn: string;
   coordsLabel: string | null;
+  coords: [number, number] | null;
 };
 
 const DEFAULT_AREAS = {
@@ -28,6 +29,7 @@ export function useLiveLocation(
     labelBn: area.bn,
     labelEn: area.en,
     coordsLabel: null,
+    coords: null,
   });
 
   useEffect(() => {
@@ -54,6 +56,7 @@ export function useLiveLocation(
               labelBn: area.bn,
               labelEn: area.en,
               coordsLabel: `${lat}, ${lon}`,
+              coords: [pos.coords.longitude, pos.coords.latitude],
             });
           },
           () => {
@@ -81,5 +84,6 @@ export function useLiveLocation(
     isTracking: state.status === 'tracking',
     areaLabel: lang === 'bn' ? state.labelBn : state.labelEn,
     coordsLabel: state.coordsLabel,
+    coords: state.coords,
   };
 }
