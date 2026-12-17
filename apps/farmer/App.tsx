@@ -967,8 +967,7 @@ export default function App() {
             authNotice={auth.notice}
             onChangeLang={handleChangeLang}
             onSpeak={handleToggleSpeak}
-            onSignIn={auth.signIn}
-            onSignUp={auth.signUp}
+            onCompletePhoneAuth={auth.completePhoneOtpAuth}
             onClearFeedback={auth.clearFeedback}
           />
         </SafeAreaView>

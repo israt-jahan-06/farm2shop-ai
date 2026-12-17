@@ -23,6 +23,16 @@ export type AuthActionResult = {
   error?: string;
 };
 
+export type PhoneOtpAuthInput = {
+  authEmail: string;
+  authPassword: string;
+  phone: string;
+  fullName: string;
+  locationArea?: string;
+  shopName?: string;
+  vehicleInfo?: string;
+};
+
 type ProfileRow = {
   id: string;
   role: string;
@@ -409,6 +419,136 @@ export function useRoleAuth(role: UserRole, lang: Language) {
     [role]
   );
 
+  const completePhoneOtpAuth = useCallback(
+    async ({
+      authEmail,
+      authPassword,
+      phone,
+      fullName,
+      locationArea,
+      shopName,
+      vehicleInfo,
+    }: PhoneOtpAuthInput): Promise<AuthActionResult> => {
+      setError(null);
+      setNotice(null);
+
+      const client = getSupabaseClient(role);
+      if (!client) {
+        const msg = getMissingConfigError(langRef.current);
+        setError(msg);
+        return { ok: false, error: msg };
+      }
+
+      const normalizedEmail = authEmail.trim().toLowerCase();
+      const cleanedName = fullName.trim();
+      const cleanedPhone = phone.trim();
+      const cleanedLocation = locationArea?.trim() || undefined;
+      const cleanedShop = shopName?.trim() || undefined;
+      const cleanedVehicle = vehicleInfo?.trim() || undefined;
+
+      setSubmitting(true);
+      try {
+        let activeSession: Session | null = null;
+        let activeUser: User | null = null;
+
+        const signInAttempt = await client.auth.signInWithPassword({
+          email: normalizedEmail,
+          password: authPassword,
+        });
+
+        if (!signInAttempt.error && signInAttempt.data.user && signInAttempt.data.session) {
+          activeSession = signInAttempt.data.session;
+          activeUser = signInAttempt.data.user;
+        } else {
+          const signUpAttempt = await client.auth.signUp({
+            email: normalizedEmail,
+            password: authPassword,
+            options: {
+              data: {
+                role,
+                full_name: cleanedName,
+                phone: cleanedPhone,
+                location_area: cleanedLocation ?? null,
+                shop_name: cleanedShop ?? null,
+                vehicle_info: cleanedVehicle ?? null,
+              },
+            },
+          });
+
+          if (signUpAttempt.error) {
+            const msg = formatAuthError(signUpAttempt.error.message, langRef.current);
+            setError(msg);
+            return { ok: false, error: msg };
+          }
+
+          activeSession = signUpAttempt.data.session;
+          activeUser = signUpAttempt.data.user;
+        }
+
+        if (!activeUser || !activeSession) {
+          setNotice(getEmailConfirmationNotice(normalizedEmail, langRef.current));
+          return { ok: true, needsEmailConfirmation: true };
+        }
+
+        const { mismatchRole } = await resolveAndVerifyProfile(
+          client,
+          activeUser,
+          role
+        );
+
+        if (mismatchRole) {
+          await client.auth.signOut();
+          const msg = getRoleMismatchError(mismatchRole, role, langRef.current);
+          setError(msg);
+          setSession(null);
+          setProfile(null);
+          setStatus('unauthenticated');
+          return { ok: false, error: msg };
+        }
+
+        const resolvedProfile: UserProfile = {
+          id: activeUser.id,
+          role,
+          email: normalizedEmail,
+          fullName: cleanedName,
+          phone: cleanedPhone,
+          locationArea: cleanedLocation ?? null,
+          shopName: cleanedShop ?? null,
+          vehicleInfo: cleanedVehicle ?? null,
+        };
+
+        await client.from('profiles').upsert(
+          {
+            id: resolvedProfile.id,
+            role: resolvedProfile.role,
+            email: resolvedProfile.email,
+            full_name: resolvedProfile.fullName,
+            phone: resolvedProfile.phone ?? null,
+            location_area: resolvedProfile.locationArea ?? null,
+            shop_name: resolvedProfile.shopName ?? null,
+            vehicle_info: resolvedProfile.vehicleInfo ?? null,
+          },
+          { onConflict: 'id' }
+        );
+
+        setSession(activeSession);
+        setProfile(resolvedProfile);
+        setStatus('authenticated');
+        return { ok: true };
+      } catch (err) {
+        const msg = formatAuthError(
+          err instanceof Error ? err.message : undefined,
+          langRef.current
+        );
+        setError(msg);
+        return { ok: false, error: msg };
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [role]
+  );
+
   const signOut = useCallback(async () => {
     setError(null);
     setNotice(null);
@@ -432,6 +572,7 @@ export function useRoleAuth(role: UserRole, lang: Language) {
     notice,
     signIn,
     signUp,
+    completePhoneOtpAuth,
     signOut,
     clearFeedback,
   };
