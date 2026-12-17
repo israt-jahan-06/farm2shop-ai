@@ -560,7 +560,11 @@ export function BuyerSupplierView({
       <View style={styles.card}>
         <View style={styles.supplierTop}>
           <Image
-            source={PRODUCT_IMAGES.tomato}
+            source={
+              farmer.photoUrl
+                ? { uri: farmer.photoUrl }
+                : PRODUCT_IMAGES.tomato
+            }
             style={styles.supplierAvatar}
             resizeMode="cover"
           />

@@ -51,7 +51,35 @@ type AudioWindow = Window & {
 };
 
 let activeRecognition: WebSpeechRecognition | null = null;
+let nativeSubs: { remove: () => void }[] = [];
 let cachedVoices: SpeechSynthesisVoice[] = [];
+
+type NativeSpeechRecognitionLike = {
+  requestPermissionsAsync: () => Promise<{ granted: boolean }>;
+  start: (opts: { lang: string; interimResults: boolean; continuous: boolean }) => void;
+  stop: () => void;
+  addListener: (
+    event: 'result' | 'error' | 'end',
+    cb: (ev: {
+      results?: { transcript?: string }[];
+      isFinal?: boolean;
+      error?: string;
+    }) => void
+  ) => { remove: () => void };
+};
+
+function getNativeSpeechModule(): NativeSpeechRecognitionLike | null {
+  if (Platform.OS === 'web') return null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('expo-speech-recognition') as {
+      ExpoSpeechRecognitionModule?: NativeSpeechRecognitionLike;
+    };
+    return mod.ExpoSpeechRecognitionModule ?? null;
+  } catch {
+    return null;
+  }
+}
 let activeAudio: WebAudioLike | null = null;
 let audioSessionId = 0;
 
@@ -401,11 +429,25 @@ export function speakText(
 }
 
 export function isSttSupported(): boolean {
-  if (Platform.OS !== 'web' || typeof window === 'undefined') {
+  if (Platform.OS !== 'web') {
+    return Boolean(getNativeSpeechModule());
+  }
+  if (typeof window === 'undefined') {
     return false;
   }
   const win = window as SpeechWindow;
   return Boolean(win.SpeechRecognition || win.webkitSpeechRecognition);
+}
+
+function clearNativeSubs(): void {
+  for (const sub of nativeSubs) {
+    try {
+      sub.remove();
+    } catch {
+      // Ignore
+    }
+  }
+  nativeSubs = [];
 }
 
 export function stopListening(): void {
@@ -416,6 +458,15 @@ export function stopListening(): void {
       // Ignore if already stopped
     }
     activeRecognition = null;
+  }
+  const nativeMod = getNativeSpeechModule();
+  if (nativeMod) {
+    try {
+      nativeMod.stop();
+    } catch {
+      // Ignore
+    }
+    clearNativeSubs();
   }
 }
 
@@ -431,7 +482,94 @@ export function startListening(
   stopListening();
   stopSpeaking();
 
-  if (Platform.OS !== 'web' || typeof window === 'undefined') {
+  if (Platform.OS !== 'web') {
+    const nativeMod = getNativeSpeechModule();
+    if (!nativeMod) {
+      handlers.onError(
+        lang === 'bn'
+          ? 'এই ডিভাইসে ভয়েস ইনপুট পাওয়া যায়নি।'
+          : 'Speech recognition is unavailable on this device.'
+      );
+      handlers.onEnd?.();
+      return false;
+    }
+
+    let latestTranscript = '';
+    let delivered = false;
+
+    void nativeMod
+      .requestPermissionsAsync()
+      .then((perm) => {
+        if (!perm.granted) {
+          handlers.onError(
+            lang === 'bn'
+              ? 'মাইক্রোফোন ব্যবহারের অনুমতি দিন।'
+              : 'Please allow microphone permission.'
+          );
+          handlers.onEnd?.();
+          return;
+        }
+
+        clearNativeSubs();
+        nativeSubs = [
+          nativeMod.addListener('result', (ev) => {
+            const piece = (ev.results?.[0]?.transcript ?? '').trim();
+            if (piece) {
+              latestTranscript = piece;
+              if (!ev.isFinal) {
+                handlers.onInterim?.(piece);
+              }
+            }
+            if (ev.isFinal && piece && !delivered) {
+              delivered = true;
+              handlers.onResult(piece);
+            }
+          }),
+          nativeMod.addListener('error', (ev) => {
+            clearNativeSubs();
+            const msg =
+              ev.error === 'not-allowed' || ev.error === 'service-not-allowed'
+                ? lang === 'bn'
+                  ? 'মাইক্রোফোন ব্যবহারের অনুমতি দিন।'
+                  : 'Please allow microphone permission.'
+                : ev.error === 'no-speech'
+                  ? lang === 'bn'
+                    ? 'কোনো কথা শোনা যায়নি, আবার চেষ্টা করুন।'
+                    : 'No speech detected. Please try again.'
+                  : lang === 'bn'
+                    ? 'ভয়েস বুঝতে সমস্যা হয়েছে, আবার বলুন।'
+                    : 'Could not recognize speech. Please try again.';
+            handlers.onError(msg);
+          }),
+          nativeMod.addListener('end', () => {
+            clearNativeSubs();
+            if (latestTranscript && !delivered) {
+              delivered = true;
+              handlers.onResult(latestTranscript);
+            }
+            handlers.onEnd?.();
+          }),
+        ];
+
+        nativeMod.start({
+          lang: lang === 'bn' ? 'bn-BD' : 'en-US',
+          interimResults: true,
+          continuous: false,
+        });
+      })
+      .catch(() => {
+        clearNativeSubs();
+        handlers.onError(
+          lang === 'bn'
+            ? 'মাইক্রোফোন চালু করা যায়নি।'
+            : 'Could not start microphone.'
+        );
+        handlers.onEnd?.();
+      });
+    return true;
+  }
+
+  if (typeof window === 'undefined') {
     handlers.onError(
       lang === 'bn'
         ? 'এই ডিভাইসে সরাসরি ভয়েস ইনপুট সাপোর্ট করে না।'

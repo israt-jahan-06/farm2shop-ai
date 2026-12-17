@@ -187,6 +187,32 @@ create table if not exists public.harvests (
 alter table public.harvests add column if not exists product_id text not null default 'tomato';
 alter table public.harvests add column if not exists farmer_name text not null default '';
 alter table public.harvests add column if not exists farmer_name_bn text not null default '';
+alter table public.harvests add column if not exists photo_url text;
+
+-- 2b. Supabase Storage bucket & policies for uploaded produce photos
+insert into storage.buckets (id, name, public)
+values ('produce-photos', 'produce-photos', true)
+on conflict (id) do update set public = true;
+
+drop policy if exists "Public read produce photos" on storage.objects;
+create policy "Public read produce photos"
+  on storage.objects for select
+  using (bucket_id = 'produce-photos');
+
+drop policy if exists "Authenticated upload produce photos" on storage.objects;
+create policy "Authenticated upload produce photos"
+  on storage.objects for insert to authenticated
+  with check (bucket_id = 'produce-photos');
+
+drop policy if exists "Authenticated update produce photos" on storage.objects;
+create policy "Authenticated update produce photos"
+  on storage.objects for update to authenticated
+  using (bucket_id = 'produce-photos');
+
+drop policy if exists "Authenticated delete produce photos" on storage.objects;
+create policy "Authenticated delete produce photos"
+  on storage.objects for delete to authenticated
+  using (bucket_id = 'produce-photos');
 
 -- 3. QR Verification Columns across orders, rider_trips, and buyer_orders
 alter table public.orders add column if not exists lot_code text;
@@ -283,5 +309,138 @@ begin
     where pubname = 'supabase_realtime' and tablename = 'reviews'
   ) then
     alter publication supabase_realtime add table public.reviews;
+  end if;
+end $$;
+
+-- 5. Helpline & FAQ Tables (Fixed FAQs + Previously Asked Questions Sampling)
+create table if not exists public.faq_items (
+  id text primary key,
+  role text not null default 'all' check (role in ('all', 'farmer', 'buyer', 'rider')),
+  question_en text not null,
+  question_bn text not null,
+  answer_en text not null,
+  answer_bn text not null,
+  category text not null default 'general',
+  sort_order integer not null default 100,
+  is_fixed boolean not null default true,
+  asked_count integer not null default 0,
+  created_at timestamptz not null default timezone('utc', now())
+);
+
+create table if not exists public.helpline_queries (
+  id text primary key,
+  user_id uuid references auth.users(id) on delete set null,
+  role text not null default 'farmer' check (role in ('farmer', 'buyer', 'rider')),
+  user_name text not null default '',
+  question text not null,
+  answer text not null default '',
+  lang text not null default 'bn' check (lang in ('bn', 'en')),
+  is_dispute boolean not null default false,
+  status text not null default 'answered' check (status in ('open', 'answered', 'resolved')),
+  created_at timestamptz not null default timezone('utc', now())
+);
+
+create index if not exists faq_items_role_order_idx on public.faq_items (role, sort_order);
+create index if not exists helpline_queries_role_created_idx on public.helpline_queries (role, created_at desc);
+
+alter table public.faq_items enable row level security;
+alter table public.helpline_queries enable row level security;
+
+drop policy if exists "Allow authenticated read faq_items" on public.faq_items;
+create policy "Allow authenticated read faq_items"
+  on public.faq_items for select to authenticated using (true);
+
+drop policy if exists "Allow authenticated write faq_items" on public.faq_items;
+create policy "Allow authenticated write faq_items"
+  on public.faq_items for all to authenticated using (true) with check (true);
+
+drop policy if exists "Allow authenticated all helpline_queries" on public.helpline_queries;
+create policy "Allow authenticated all helpline_queries"
+  on public.helpline_queries for all to authenticated using (true) with check (true);
+
+-- Seed fixed FAQ questions
+insert into public.faq_items (id, role, question_en, question_bn, answer_en, answer_bn, category, sort_order, is_fixed)
+values
+  (
+    'faq-fixed-1',
+    'all',
+    '1. Where is my payment?',
+    '১. আমার টাকা কোথায়?',
+    'Your latest payment of ৳ 2,000 for Order #1024 has been sent to bKash.',
+    'অর্ডার #১০২৪ এর জন্য আপনার সর্বশেষ ২,০০০ টাকা বিকাশে পাঠানো হয়েছে।',
+    'payments',
+    1,
+    true
+  ),
+  (
+    'faq-fixed-2',
+    'farmer',
+    '2. When will driver arrive?',
+    '২. গাড়ি কখন আসবে?',
+    'Driver Rashed will arrive tomorrow at 8:00 AM with his pickup van.',
+    'চালক রাশেদ কাল সকাল ৮টায় পিকআপ ভ্যান নিয়ে আপনার খামারে আসবেন।',
+    'pickup',
+    2,
+    true
+  ),
+  (
+    'faq-fixed-3',
+    'all',
+    '3. How to pack tomatoes?',
+    '৩. টমেটো কীভাবে প্যাক করব?',
+    'Pack 50 kg into 5 strong crates of 10 kg each and keep soft tomatoes separate.',
+    '১০ কেজি করে ৫টি মজবুত ক্রেটে ৫০ কেজি টমেটো রাখুন, আর নরম বা পচা টমেটো আলাদা করুন।',
+    'quality',
+    3,
+    true
+  ),
+  (
+    'faq-fixed-4',
+    'all',
+    '4. Problem with produce weight or quality',
+    '৪. ওজন বা মান নিয়ে সমস্যা',
+    'Your quality dispute has been reported. A support officer will call you within 2 hours.',
+    'আপনার পণ্যের মান সংক্রান্ত অভিযোগটি জমা হয়েছে। ২ ঘণ্টার মধ্যে একজন কর্মকর্তা আপনাকে কল করবেন।',
+    'dispute',
+    4,
+    true
+  ),
+  (
+    'faq-fixed-5',
+    'buyer',
+    '5. How does QR delivery verification work?',
+    '৫. কিউআর কোড দিয়ে ডেলিভারি যাচাই কীভাবে হয়?',
+    'Scan or verify the 6-character lot code when the rider arrives to confirm produce origin and weight.',
+    'রাইডার পৌঁছালে ৬ অক্ষরের লট কোড বা কিউআর স্ক্যান করে পণ্যের উৎস ও ওজন নিশ্চিত করুন।',
+    'verification',
+    5,
+    true
+  ),
+  (
+    'faq-fixed-6',
+    'rider',
+    '6. How do I get traffic-aware route directions?',
+    '৬. ট্রাফিক অনুযায়ী রাস্তার দিকনির্দেশনা কীভাবে পাব?',
+    'Open the Route tab on an active trip to see live Mapbox traffic-aware turn-by-turn directions.',
+    'সক্রিয় ট্রিপে রুট ট্যাব খুললেই ম্যাপবক্সের লাইভ ট্রাফিক-ভিত্তিক রাস্তার দিকনির্দেশনা দেখা যাবে।',
+    'navigation',
+    6,
+    true
+  )
+on conflict (id) do nothing;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = 'faq_items'
+  ) then
+    alter publication supabase_realtime add table public.faq_items;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = 'helpline_queries'
+  ) then
+    alter publication supabase_realtime add table public.helpline_queries;
   end if;
 end $$;

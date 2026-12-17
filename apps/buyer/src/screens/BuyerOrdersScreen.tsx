@@ -265,6 +265,7 @@ export function BuyerOrdersScreen({
       kg: h.kg,
       pricePerKg: h.pricePerKg,
       selected: idx === 0,
+      photoUrl: h.photoUrl,
     };
   });
 

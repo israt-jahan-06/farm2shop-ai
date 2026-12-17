@@ -2,9 +2,15 @@ import {
   BUYER_PRODUCE_CATALOG,
   FARM_PRODUCTS,
   formatScheduleFromDate,
+  GeminiContent,
+  GeminiFunctionDeclaration,
+  GeminiToolExecutionResult,
+  isGeminiTransportAvailable,
   Language,
   Order,
+  OrderStatus,
   ProductId,
+  runGeminiToolLoop,
 } from '@krishi/shared';
 import {
   FarmerView,
@@ -1558,37 +1564,720 @@ export function planWithLocalAgent(
   );
 }
 
-function isValidAction(item: unknown): item is FarmerAgentAction {
-  if (!item || typeof item !== 'object') return false;
-  const record = item as Record<string, unknown>;
-  const type = record.type;
-  if (typeof type !== 'string') return false;
-
-  const allowedTypes = new Set([
-    'navigate',
-    'list_harvest',
-    'remove_last_harvest',
-    'accept_featured_order',
-    'decline_featured_order',
-    'undo_featured_order',
-    'update_order_status',
-    'mark_order_prepared',
-    'complete_handover',
-    'rate_rider',
-    'call_driver',
-    'read_market_rates',
-    'show_money',
-    'submit_dispute',
-    'call_support',
-    'change_language',
-    'read_summary',
-    'sign_out',
-  ]);
-  return allowedTypes.has(type);
-}
+const FARMER_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
+  {
+    name: 'get_app_state',
+    description:
+      'Inspect the current screen, tabs, farmer profile, and summary counts of orders and listed harvests.',
+    parameters: { type: 'OBJECT', properties: {} },
+  },
+  {
+    name: 'get_orders',
+    description:
+      'Fetch the farmer orders with full details (id, crop, kg, payout, shop, status, pickupTime, driver).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        status: {
+          type: 'STRING',
+          enum: ['pending', 'accepted', 'rejected', 'all'],
+          description: 'Filter orders by status, or "all" for every order.',
+        },
+      },
+    },
+  },
+  {
+    name: 'get_harvests',
+    description:
+      'Fetch all crops/harvests the farmer has currently listed for sale.',
+    parameters: { type: 'OBJECT', properties: {} },
+  },
+  {
+    name: 'get_market_catalog',
+    description:
+      'Search supported produce items and reference market prices (৳/kg).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query: {
+          type: 'STRING',
+          description: 'Optional crop name in English or Bengali to filter.',
+        },
+      },
+    },
+  },
+  {
+    name: 'get_earnings_and_reviews',
+    description:
+      'Get total expected earnings from accepted orders, pending payout, and active money tab.',
+    parameters: { type: 'OBJECT', properties: {} },
+  },
+  {
+    name: 'navigate_screen',
+    description:
+      'Navigate the farmer app to a specific screen or sub-tab so the farmer can see the relevant view.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        view: {
+          type: 'STRING',
+          enum: ['home', 'add_harvest', 'orders', 'money', 'help'],
+        },
+        ordersTab: {
+          type: 'STRING',
+          enum: ['new', 'prepare', 'handover', 'all'],
+        },
+        moneyTab: {
+          type: 'STRING',
+          enum: ['order', 'week'],
+        },
+      },
+      required: ['view'],
+    },
+  },
+  {
+    name: 'open_camera',
+    description:
+      'Open the product camera on the add_harvest screen so the farmer can capture a photo of their crop.',
+    parameters: { type: 'OBJECT', properties: {} },
+  },
+  {
+    name: 'capture_camera_photo',
+    description:
+      'Trigger the shutter to capture a photo when the product camera is already open.',
+    parameters: { type: 'OBJECT', properties: {} },
+  },
+  {
+    name: 'change_language',
+    description: 'Switch the app UI and voice language between Bengali and English.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        lang: { type: 'STRING', enum: ['bn', 'en'] },
+      },
+      required: ['lang'],
+    },
+  },
+  {
+    name: 'call_contact',
+    description: 'Initiate a phone call to the delivery driver or farmer support helpline.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        target: { type: 'STRING', enum: ['driver', 'support'] },
+      },
+      required: ['target'],
+    },
+  },
+  {
+    name: 'ask_user_followup',
+    description:
+      'Ask the farmer a concise clarifying question when required information (crop, kg, pricePerKg, or which order) is missing or ambiguous.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        question: {
+          type: 'STRING',
+          description: 'The follow-up question in the farmer’s active language.',
+        },
+        followUpKind: {
+          type: 'STRING',
+          enum: ['sell_crop', 'pick_order', 'rate_rider', 'general'],
+        },
+        crop: { type: 'STRING' },
+        kg: { type: 'NUMBER' },
+        pricePerKg: { type: 'NUMBER' },
+        orderStatus: {
+          type: 'STRING',
+          enum: ['accepted', 'rejected', 'pending'],
+        },
+      },
+      required: ['question'],
+    },
+  },
+  {
+    name: 'list_harvest',
+    description:
+      'Queue a new crop listing for sale. Requires crop name, kg quantity, and pricePerKg (explicitly stated by the farmer). Will prompt for missing fields or product photo if absent.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        crop: { type: 'STRING', description: 'Crop name in English or Bengali.' },
+        kg: { type: 'NUMBER', description: 'Quantity in kilograms.' },
+        pricePerKg: { type: 'NUMBER', description: 'Price per kg in BDT (৳).' },
+        scheduleText: {
+          type: 'STRING',
+          description: 'Optional availability time like "tomorrow morning" or "কাল সকাল".',
+        },
+        hasPhoto: {
+          type: 'BOOLEAN',
+          description: 'True only if the farmer already captured or skipped the photo.',
+        },
+      },
+      required: ['crop'],
+    },
+  },
+  {
+    name: 'delete_harvest',
+    description: 'Queue removal of the most recently listed harvest (optionally matching productId).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        productId: { type: 'STRING' },
+      },
+    },
+  },
+  {
+    name: 'update_order_status',
+    description: 'Queue accepting, rejecting, or resetting an order (or all matching orders).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        status: { type: 'STRING', enum: ['accepted', 'rejected', 'pending'] },
+        orderId: { type: 'STRING' },
+        crop: { type: 'STRING' },
+        all: { type: 'BOOLEAN' },
+      },
+      required: ['status'],
+    },
+  },
+  {
+    name: 'prepare_order',
+    description: 'Queue marking an accepted order as packed and ready for pickup.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        orderId: { type: 'STRING' },
+        scheduleText: { type: 'STRING' },
+      },
+    },
+  },
+  {
+    name: 'complete_handover',
+    description: 'Queue completing the handover of a prepared order to the delivery rider.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        orderId: { type: 'STRING' },
+      },
+    },
+  },
+  {
+    name: 'rate_rider',
+    description: 'Queue submitting a 1-5 star rating and optional comment for the delivery rider.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        rating: { type: 'INTEGER' },
+        comment: { type: 'STRING' },
+        orderId: { type: 'STRING' },
+      },
+      required: ['rating'],
+    },
+  },
+  {
+    name: 'submit_dispute',
+    description: 'Queue submitting a quality or payment dispute report to support.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        reason: { type: 'STRING' },
+      },
+    },
+  },
+  {
+    name: 'sign_out',
+    description: 'Queue signing the farmer out of the app.',
+    parameters: { type: 'OBJECT', properties: {} },
+  },
+];
 
 export function isGeminiConfigured(): boolean {
-  return Boolean((process.env.EXPO_PUBLIC_GEMINI_API_KEY ?? '').trim());
+  return isGeminiTransportAvailable(process.env.EXPO_PUBLIC_GEMINI_API_KEY);
+}
+
+function resolveCropFromArgs(rawCrop: string): {
+  productId: ProductId;
+  cropName: string;
+  cropNameBn: string;
+} {
+  const detected = detectProduce(rawCrop);
+  if (detected) {
+    return {
+      productId: detected.productId,
+      cropName: detected.name,
+      cropNameBn: detected.nameBn,
+    };
+  }
+  const custom = extractCustomCropName(rawCrop) || rawCrop.trim() || 'Produce';
+  return {
+    productId: 'tomato',
+    cropName: custom,
+    cropNameBn: custom,
+  };
+}
+
+async function planWithGeminiAgentLoop(
+  transcript: string,
+  snapshot: FarmerAppSnapshot
+): Promise<AgentPlan | null> {
+  const apiKey = (process.env.EXPO_PUBLIC_GEMINI_API_KEY ?? '').trim();
+  if (!isGeminiTransportAvailable(apiKey)) {
+    return null;
+  }
+
+  const nonMutatingActions: FarmerAgentAction[] = [];
+  const pendingMutatingActions: FarmerAgentAction[] = [];
+  let nextFollowUp: PendingFollowUp | null = null;
+  let openCamera = false;
+  let triggerCameraCapture = false;
+
+  const langLabel = snapshot.lang === 'bn' ? 'Bengali (বাংলা)' : 'English';
+  const systemInstruction = `You are the Ankur Farmer AI Voice Agent helping farmers in Bangladesh run their entire farm-to-shop workflow by voice.
+You have tools to inspect live app state, orders, harvests, market rates, and earnings, navigate screens, open/trigger the camera, ask clarifying follow-ups, and queue state-changing actions.
+
+RULES:
+1. Always inspect live data using tools (get_orders, get_harvests, get_market_catalog, get_earnings_and_reviews, get_app_state) whenever you need real numbers or order details instead of guessing. You may chain multiple tool calls across turns.
+2. NEVER invent or guess crop name, kg quantity, or pricePerKg when selling a crop. Only pass kg or pricePerKg to list_harvest if the farmer explicitly stated them in this conversation. If any of crop, kg, or pricePerKg is missing, call list_harvest with what you have OR call ask_user_followup so the app asks only for missing details.
+3. For any state-changing action (list_harvest, delete_harvest, update_order_status, prepare_order, complete_handover, rate_rider, submit_dispute, sign_out), call the corresponding tool — the app automatically gates them behind explicit confirmation with the farmer.
+4. Keep your final spoken reply concise, warm, and strictly in ${langLabel}.`;
+
+  const contents: GeminiContent[] = [];
+  const historyTurns = (snapshot.recentTurns ?? []).slice(0, 4).reverse();
+  for (const turn of historyTurns) {
+    if (turn.transcript.trim()) {
+      contents.push({ role: 'user', parts: [{ text: turn.transcript.trim() }] });
+    }
+    if (turn.reply.trim()) {
+      contents.push({ role: 'model', parts: [{ text: turn.reply.trim() }] });
+    }
+  }
+  contents.push({ role: 'user', parts: [{ text: transcript }] });
+
+  const executeTool = (
+    name: string,
+    args: Record<string, unknown>
+  ): GeminiToolExecutionResult => {
+    switch (name) {
+      case 'get_app_state': {
+        return {
+          response: {
+            farmerName: snapshot.farmerName,
+            lang: snapshot.lang,
+            view: snapshot.view,
+            ordersTab: snapshot.ordersTab,
+            moneyTab: snapshot.moneyTab,
+            orderPrepared: snapshot.orderPrepared,
+            handoverDone: snapshot.handoverDone,
+            disputeSubmitted: snapshot.disputeSubmitted,
+            pendingOrdersCount: snapshot.orders.filter((o) => o.status === 'pending').length,
+            acceptedOrdersCount: snapshot.orders.filter((o) => o.status === 'accepted').length,
+            listedHarvestsCount: snapshot.listedHarvests.length,
+          },
+        };
+      }
+
+      case 'get_orders': {
+        const statusFilter =
+          typeof args.status === 'string' ? args.status : 'all';
+        const filtered =
+          statusFilter === 'all'
+            ? snapshot.orders
+            : snapshot.orders.filter((o) => o.status === statusFilter);
+        return {
+          response: {
+            count: filtered.length,
+            orders: filtered.map((o) => ({
+              id: o.id,
+              productId: o.productId,
+              crop: o.crop,
+              cropBn: o.cropBn,
+              kg: o.kg,
+              payout: o.payout,
+              shop: o.shop,
+              shopBn: o.shopBn,
+              status: o.status,
+              time: o.time,
+              timeBn: o.timeBn,
+            })),
+          },
+        };
+      }
+
+      case 'get_harvests': {
+        return {
+          response: {
+            count: snapshot.listedHarvests.length,
+            harvests: snapshot.listedHarvests.map((h) => ({
+              id: h.id,
+              productId: h.productId,
+              crop: h.crop,
+              cropBn: h.cropBn,
+              kg: h.kg,
+              pricePerKg: h.pricePerKg,
+              listedAt: h.listedAt,
+              hasPhoto: Boolean(h.hasPhoto || h.photoUri),
+            })),
+          },
+        };
+      }
+
+      case 'get_market_catalog': {
+        const query =
+          typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+        const items = BUYER_PRODUCE_CATALOG.filter(
+          (item) =>
+            !query ||
+            item.name.toLowerCase().includes(query) ||
+            item.nameBn.includes(query) ||
+            item.productId.toLowerCase().includes(query)
+        ).map((item) => ({
+          productId: item.productId,
+          name: item.name,
+          nameBn: item.nameBn,
+          referencePricePerKg: getProductInfo(item.productId).pricePerKg,
+        }));
+        return { response: { items: items.slice(0, 12) } };
+      }
+
+      case 'get_earnings_and_reviews': {
+        const acceptedTotal = snapshot.orders
+          .filter((o) => o.status === 'accepted')
+          .reduce((sum, o) => sum + o.payout, 0);
+        const pendingTotal = snapshot.orders
+          .filter((o) => o.status === 'pending')
+          .reduce((sum, o) => sum + o.payout, 0);
+        return {
+          response: {
+            acceptedEarningsBdt: acceptedTotal,
+            pendingPotentialBdt: pendingTotal,
+            acceptedOrdersCount: snapshot.orders.filter((o) => o.status === 'accepted').length,
+            moneyTab: snapshot.moneyTab,
+          },
+        };
+      }
+
+      case 'navigate_screen': {
+        const rawView = typeof args.view === 'string' ? args.view : 'home';
+        const allowedViews: Exclude<FarmerView, 'register'>[] = [
+          'home',
+          'add_harvest',
+          'orders',
+          'money',
+          'help',
+        ];
+        const view = allowedViews.includes(rawView as Exclude<FarmerView, 'register'>)
+          ? (rawView as Exclude<FarmerView, 'register'>)
+          : 'home';
+        const ordersTab =
+          typeof args.ordersTab === 'string'
+            ? (args.ordersTab as OrdersSubTab)
+            : undefined;
+        const moneyTab =
+          typeof args.moneyTab === 'string'
+            ? (args.moneyTab as MoneyTab)
+            : undefined;
+        nonMutatingActions.push({
+          type: 'navigate',
+          view,
+          ordersTab,
+          moneyTab,
+        });
+        return { response: { ok: true, navigatedTo: view, ordersTab, moneyTab } };
+      }
+
+      case 'open_camera': {
+        openCamera = true;
+        nonMutatingActions.push({ type: 'navigate', view: 'add_harvest' });
+        return { response: { ok: true, cameraOpened: true } };
+      }
+
+      case 'capture_camera_photo': {
+        triggerCameraCapture = true;
+        return { response: { ok: true, shutterTriggered: true } };
+      }
+
+      case 'change_language': {
+        const nextLang: Language = args.lang === 'en' ? 'en' : 'bn';
+        nonMutatingActions.push({ type: 'change_language', lang: nextLang });
+        return { response: { ok: true, lang: nextLang } };
+      }
+
+      case 'call_contact': {
+        const target = args.target === 'support' ? 'support' : 'driver';
+        nonMutatingActions.push({
+          type: target === 'support' ? 'call_support' : 'call_driver',
+        });
+        return { response: { ok: true, calling: target } };
+      }
+
+      case 'ask_user_followup': {
+        const question =
+          typeof args.question === 'string' && args.question.trim()
+            ? args.question.trim()
+            : snapshot.lang === 'bn'
+            ? 'অনুগ্রহ করে বিস্তারিত বলুন।'
+            : 'Please share the missing details.';
+        const kind = typeof args.followUpKind === 'string' ? args.followUpKind : 'general';
+        if (kind === 'sell_crop') {
+          const resolved =
+            typeof args.crop === 'string' && args.crop.trim()
+              ? resolveCropFromArgs(args.crop)
+              : undefined;
+          const draft: SellCropDraft = {
+            productId: resolved?.productId,
+            cropName: resolved?.cropName,
+            cropNameBn: resolved?.cropNameBn,
+            kg: typeof args.kg === 'number' && args.kg > 0 ? args.kg : undefined,
+            pricePerKg:
+              typeof args.pricePerKg === 'number' && args.pricePerKg > 0
+                ? args.pricePerKg
+                : undefined,
+          };
+          const missing = getSellMissing(draft);
+          nextFollowUp = { kind: 'sell_crop', draft, missing };
+          nonMutatingActions.push({ type: 'navigate', view: 'add_harvest' });
+        } else if (kind === 'pick_order') {
+          const orderStatus: OrderStatus =
+            args.orderStatus === 'rejected' || args.orderStatus === 'pending'
+              ? args.orderStatus
+              : 'accepted';
+          const candidates = snapshot.orders
+            .filter((o) => o.status === 'pending')
+            .map((o) => o.id);
+          if (candidates.length > 0) {
+            nextFollowUp = {
+              kind: 'pick_order',
+              status: orderStatus,
+              candidateIds: candidates,
+            };
+          }
+        } else if (kind === 'rate_rider') {
+          nextFollowUp = { kind: 'rate_rider' };
+        }
+        return {
+          response: { ok: true, asked: question },
+          halt: true,
+          haltReply: question,
+        };
+      }
+
+      case 'list_harvest': {
+        const rawCrop = typeof args.crop === 'string' ? args.crop.trim() : '';
+        const resolved = rawCrop ? resolveCropFromArgs(rawCrop) : undefined;
+        const parsedNums = parseHarvestNumbers(transcript);
+        const kg =
+          typeof args.kg === 'number' && args.kg > 0
+            ? args.kg
+            : parsedNums.kg;
+        const pricePerKg =
+          typeof args.pricePerKg === 'number' && args.pricePerKg > 0
+            ? args.pricePerKg
+            : parsedNums.pricePerKg;
+        const scheduleObj =
+          typeof args.scheduleText === 'string' && args.scheduleText.trim()
+            ? parseVoiceSchedule(args.scheduleText)
+            : parseVoiceSchedule(transcript);
+        const draft: SellCropDraft = {
+          productId: resolved?.productId,
+          cropName: resolved?.cropName,
+          cropNameBn: resolved?.cropNameBn,
+          kg,
+          pricePerKg,
+          scheduleEn: scheduleObj?.scheduleEn,
+          scheduleBn: scheduleObj?.scheduleBn,
+          hasPhoto: Boolean(args.hasPhoto),
+        };
+        const missing = getSellMissing(draft);
+        if (missing.length > 0) {
+          nextFollowUp = { kind: 'sell_crop', draft, missing };
+          nonMutatingActions.push({ type: 'navigate', view: 'add_harvest' });
+          const prompt = buildSellFollowUpPrompt(draft, missing, snapshot.lang);
+          return {
+            response: { ok: false, missing },
+            halt: true,
+            haltReply: prompt,
+          };
+        }
+        if (!draft.hasPhoto && !draft.photoUri) {
+          openCamera = true;
+          nextFollowUp = { kind: 'capture_photo', draft };
+          nonMutatingActions.push({ type: 'navigate', view: 'add_harvest' });
+          const cameraPrompt = buildSellCameraPrompt(draft, snapshot.lang);
+          return {
+            response: { ok: false, needsPhoto: true },
+            halt: true,
+            haltReply: cameraPrompt,
+          };
+        }
+        pendingMutatingActions.push({
+          type: 'list_harvest',
+          productId: draft.productId ?? 'tomato',
+          cropName: draft.cropName,
+          cropNameBn: draft.cropNameBn,
+          kg: draft.kg ?? 0,
+          pricePerKg: draft.pricePerKg ?? 0,
+          scheduleEn: draft.scheduleEn,
+          scheduleBn: draft.scheduleBn,
+          hasPhoto: true,
+        });
+        return {
+          response: {
+            status: 'queued_for_confirmation',
+            crop: draft.cropName,
+            kg: draft.kg,
+            pricePerKg: draft.pricePerKg,
+          },
+        };
+      }
+
+      case 'delete_harvest': {
+        const productId =
+          typeof args.productId === 'string'
+            ? (args.productId as ProductId)
+            : undefined;
+        pendingMutatingActions.push({ type: 'remove_last_harvest', productId });
+        return { response: { status: 'queued_for_confirmation' } };
+      }
+
+      case 'update_order_status': {
+        const status: OrderStatus =
+          args.status === 'rejected' || args.status === 'pending'
+            ? args.status
+            : 'accepted';
+        const orderId =
+          typeof args.orderId === 'string' ? args.orderId : undefined;
+        const rawCrop = typeof args.crop === 'string' ? args.crop : undefined;
+        const detectedCrop = rawCrop ? detectProduce(rawCrop)?.productId : undefined;
+        const all = Boolean(args.all);
+
+        const pendingOrders = snapshot.orders.filter((o) => o.status === 'pending');
+        if (!orderId && !detectedCrop && !all && pendingOrders.length > 1) {
+          nextFollowUp = {
+            kind: 'pick_order',
+            status,
+            candidateIds: pendingOrders.map((o) => o.id),
+          };
+          const pickPrompt =
+            snapshot.lang === 'bn'
+              ? `আপনার ${formatFarmerNumber(pendingOrders.length, 'bn')}টি নতুন অর্ডার আছে। কোন অর্ডারটি ${status === 'accepted' ? 'গ্রহণ' : 'বাতিল'} করতে চান, নাকি সবগুলো?`
+              : `You have ${pendingOrders.length} pending orders. Which one should I ${status === 'accepted' ? 'accept' : 'reject'}, or all of them?`;
+          return {
+            response: { ok: false, ambiguousOrders: pendingOrders.map((o) => o.id) },
+            halt: true,
+            haltReply: pickPrompt,
+          };
+        }
+
+        pendingMutatingActions.push({
+          type: 'update_order_status',
+          status,
+          orderId,
+          crop: detectedCrop,
+          all,
+        });
+        return {
+          response: { status: 'queued_for_confirmation', orderStatus: status, orderId, all },
+        };
+      }
+
+      case 'prepare_order': {
+        const orderId =
+          typeof args.orderId === 'string' ? args.orderId : undefined;
+        const scheduleObj =
+          typeof args.scheduleText === 'string'
+            ? parseVoiceSchedule(args.scheduleText)
+            : null;
+        pendingMutatingActions.push({
+          type: 'mark_order_prepared',
+          orderId,
+          scheduleEn: scheduleObj?.scheduleEn,
+          scheduleBn: scheduleObj?.scheduleBn,
+        });
+        return { response: { status: 'queued_for_confirmation', orderId } };
+      }
+
+      case 'complete_handover': {
+        const orderId =
+          typeof args.orderId === 'string' ? args.orderId : undefined;
+        pendingMutatingActions.push({ type: 'complete_handover', orderId });
+        return { response: { status: 'queued_for_confirmation', orderId } };
+      }
+
+      case 'rate_rider': {
+        const rawRating = typeof args.rating === 'number' ? Math.round(args.rating) : 5;
+        const rating = Math.min(5, Math.max(1, rawRating));
+        const comment = typeof args.comment === 'string' ? args.comment : undefined;
+        const orderId = typeof args.orderId === 'string' ? args.orderId : undefined;
+        pendingMutatingActions.push({
+          type: 'rate_rider',
+          rating,
+          comment,
+          orderId,
+        });
+        return { response: { status: 'queued_for_confirmation', rating } };
+      }
+
+      case 'submit_dispute': {
+        const reason = typeof args.reason === 'string' ? args.reason : undefined;
+        pendingMutatingActions.push({ type: 'submit_dispute', reason });
+        return { response: { status: 'queued_for_confirmation', reason } };
+      }
+
+      case 'sign_out': {
+        pendingMutatingActions.push({ type: 'sign_out' });
+        return { response: { status: 'queued_for_confirmation' } };
+      }
+
+      default:
+        return { response: { error: `Unknown tool: ${name}` } };
+    }
+  };
+
+  const loopResult = await runGeminiToolLoop({
+    contents,
+    systemInstruction,
+    functionDeclarations: FARMER_TOOL_DECLARATIONS,
+    executeTool,
+    maxIterations: 6,
+    apiKey,
+  });
+
+  if (!loopResult.ok) {
+    return null;
+  }
+
+  if (pendingMutatingActions.length > 0 && !nextFollowUp) {
+    const summary = buildConfirmationSummary(pendingMutatingActions, snapshot);
+    return {
+      reply: summary,
+      actions: nonMutatingActions,
+      nextFollowUp: null,
+      pendingConfirmation: { summary, actions: pendingMutatingActions },
+      engine: 'gemini',
+      openCamera,
+      triggerCameraCapture,
+    };
+  }
+
+  const reply = loopResult.reply.trim();
+  if (!reply && nonMutatingActions.length === 0 && !nextFollowUp && !openCamera) {
+    return null;
+  }
+
+  return {
+    reply:
+      reply ||
+      (snapshot.lang === 'bn'
+        ? 'কাজটি সম্পন্ন করেছি।'
+        : 'Done.'),
+    actions: nonMutatingActions,
+    nextFollowUp,
+    pendingConfirmation: null,
+    engine: 'gemini',
+    openCamera,
+    triggerCameraCapture,
+  };
 }
 
 export async function planFarmerAgentActions(
@@ -1602,177 +2291,10 @@ export async function planFarmerAgentActions(
   const followUpHandled = handlePendingFollowUpTurn(transcript, snapshot);
   if (followUpHandled) return followUpHandled;
 
-  const apiKey = (process.env.EXPO_PUBLIC_GEMINI_API_KEY ?? '').trim();
-  if (!apiKey) {
-    return planWithLocalAgent(transcript, snapshot);
+  const geminiPlan = await planWithGeminiAgentLoop(transcript, snapshot);
+  if (geminiPlan) {
+    return geminiPlan;
   }
 
-  const systemPrompt = `You are the Ankur Farmer AI Voice Agent. You help farmers in Bangladesh via voice.
-IMPORTANT CONVERSATIONAL SAFETY RULES:
-1. NEVER invent or guess missing crop name, kg quantity, or price per kg when the farmer wants to sell a crop. If any of crop, kg, or pricePerKg is missing from their message, return ONLY a "navigate" action to "add_harvest" (if not already there) and ask a concise follow-up question in "reply" asking ONLY for the missing detail(s).
-2. If there are multiple pending orders and the farmer does not specify which order (crop, shop, number, or "all"), ask which order they mean before acting.
-3. For any state-changing actions ("list_harvest", "update_order_status", "mark_order_prepared", "complete_handover", "remove_last_harvest", "rate_rider", "submit_dispute", "sign_out"), emit the planned actions and ask a clear full-detail confirmation question in "reply" — the app will confirm with the farmer before executing.
-4. Reply concisely in ${snapshot.lang === 'bn' ? 'Bengali (বাংলা)' : 'English'}. Return ONLY valid JSON: {"reply": string, "actions": FarmerAgentAction[]}.
-
-Available actions:
-- {"type":"navigate","view":"home"|"add_harvest"|"orders"|"money"|"help","ordersTab"?: "new"|"prepare"|"handover"|"all","moneyTab"?: "order"|"week"}
-- {"type":"list_harvest","productId":"tomato"|"potato"|"onion"|"eggplant","cropName"?:string,"cropNameBn"?:string,"kg":number,"pricePerKg":number,"scheduleEn"?:string,"scheduleBn"?:string,"hasPhoto"?:boolean}
-- {"type":"remove_last_harvest","productId"?:"tomato"|"potato"|"onion"|"eggplant"}
-- {"type":"update_order_status","status":"accepted"|"rejected"|"pending","orderId"?:string,"crop"?:"tomato"|"potato"|"onion"|"eggplant","all"?:boolean}
-- {"type":"mark_order_prepared","orderId"?:string,"scheduleEn"?:string,"scheduleBn"?:string}
-- {"type":"complete_handover","orderId"?:string}
-- {"type":"rate_rider","rating":1..5,"comment"?:string,"orderId"?:string}
-- {"type":"call_driver"}
-- {"type":"read_market_rates","productId"?:"tomato"|"potato"|"onion"|"eggplant"}
-- {"type":"show_money","tab":"order"|"week","showDamagePhoto"?:boolean}
-- {"type":"submit_dispute","reason"?:string}
-- {"type":"call_support"}
-- {"type":"change_language","lang":"bn"|"en"}
-- {"type":"read_summary"}
-- {"type":"sign_out"}
-
-Current app state:
-${JSON.stringify({
-  farmerName: snapshot.farmerName,
-  lang: snapshot.lang,
-  view: snapshot.view,
-  ordersTab: snapshot.ordersTab,
-  orderPrepared: snapshot.orderPrepared,
-  handoverDone: snapshot.handoverDone,
-  orders: snapshot.orders.map((o) => ({
-    id: o.id,
-    productId: o.productId,
-    crop: o.crop,
-    cropBn: o.cropBn,
-    kg: o.kg,
-    payout: o.payout,
-    shop: o.shop,
-    status: o.status,
-  })),
-  listedHarvestsCount: snapshot.listedHarvests.length,
-  catalogCrops: BUYER_PRODUCE_CATALOG.map((c) => ({
-    name: c.name,
-    nameBn: c.nameBn,
-    productId: c.productId,
-  })),
-})}`;
-
-  try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [{ text: `${systemPrompt}\n\nFarmer voice instruction: "${transcript}"` }],
-            },
-          ],
-          generationConfig: {
-            temperature: 0.2,
-            responseMimeType: 'application/json',
-          },
-        }),
-      }
-    );
-
-    if (!response.ok) {
-      return planWithLocalAgent(transcript, snapshot);
-    }
-
-    const payload = (await response.json()) as {
-      candidates?: {
-        content?: { parts?: { text?: string }[] };
-      }[];
-    };
-    const rawText = payload.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawText) {
-      return planWithLocalAgent(transcript, snapshot);
-    }
-
-    const parsed = JSON.parse(rawText) as {
-      reply?: unknown;
-      actions?: unknown;
-    };
-
-    const validActions = Array.isArray(parsed.actions)
-      ? parsed.actions.filter(isValidAction)
-      : [];
-    const reply =
-      typeof parsed.reply === 'string' && parsed.reply.trim()
-        ? parsed.reply.trim()
-        : '';
-
-    // Verify Gemini did not invent kg/pricePerKg absent from the transcript
-    const sellIdx = validActions.findIndex((a) => a.type === 'list_harvest');
-    if (sellIdx !== -1) {
-      const sellAct = validActions[sellIdx] as Extract<
-        FarmerAgentAction,
-        { type: 'list_harvest' }
-      >;
-      const parsedNums = parseHarvestNumbers(transcript);
-      const draft: SellCropDraft = {
-        productId: sellAct.productId,
-        cropName: sellAct.cropName,
-        cropNameBn: sellAct.cropNameBn,
-        kg: parsedNums.kg ?? (sellAct.kg > 0 ? sellAct.kg : undefined),
-        pricePerKg: parsedNums.pricePerKg,
-        scheduleEn: sellAct.scheduleEn,
-        scheduleBn: sellAct.scheduleBn,
-        hasPhoto: sellAct.hasPhoto,
-      };
-      const missing = getSellMissing(draft);
-      if (missing.length > 0) {
-        return {
-          reply: buildSellFollowUpPrompt(draft, missing, snapshot.lang),
-          actions: [{ type: 'navigate', view: 'add_harvest' }],
-          nextFollowUp: { kind: 'sell_crop', draft, missing },
-          pendingConfirmation: null,
-          engine: 'gemini',
-        };
-      }
-      if (!draft.hasPhoto && !draft.photoUri) {
-        return {
-          reply: buildSellCameraPrompt(draft, snapshot.lang),
-          actions: [{ type: 'navigate', view: 'add_harvest' }],
-          openCamera: true,
-          nextFollowUp: { kind: 'capture_photo', draft },
-          pendingConfirmation: null,
-          engine: 'gemini',
-        };
-      }
-    }
-
-    if (validActions.length === 0 && !reply) {
-      return planWithLocalAgent(transcript, snapshot);
-    }
-
-    const mutating = validActions.filter(isMutatingAction);
-    const nonMutating = validActions.filter((a) => !isMutatingAction(a));
-    if (mutating.length > 0) {
-      const summary = buildConfirmationSummary(mutating, snapshot);
-      return {
-        reply: summary,
-        actions: nonMutating,
-        nextFollowUp: null,
-        pendingConfirmation: { summary, actions: mutating },
-        engine: 'gemini',
-      };
-    }
-
-    // If Gemini only returned a follow-up question for sell_crop without actions, preserve sell_crop follow-up state if relevant
-    const localProbe = planWithLocalAgent(transcript, snapshot);
-    return {
-      reply: reply || localProbe.reply,
-      actions: nonMutating,
-      nextFollowUp: localProbe.nextFollowUp ?? null,
-      pendingConfirmation: null,
-      openCamera: localProbe.openCamera,
-      engine: 'gemini',
-    };
-  } catch {
-    return planWithLocalAgent(transcript, snapshot);
-  }
+  return planWithLocalAgent(transcript, snapshot);
 }

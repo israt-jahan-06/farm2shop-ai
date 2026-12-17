@@ -104,7 +104,7 @@ export function BottomNav({
 const styles = StyleSheet.create({
   outerWrap: {
     backgroundColor: COLORS.surface,
-    paddingBottom: Platform.OS === 'ios' ? 18 : 8,
+    paddingBottom: Platform.OS === 'ios' ? 4 : 6,
   },
   voiceBarWrap: {
     paddingHorizontal: 16,

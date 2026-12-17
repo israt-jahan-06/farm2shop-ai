@@ -1,15 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
   Platform,
-  SafeAreaView,
   StatusBar,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { Headphones } from 'lucide-react-native';
 import {
+  AnimatedPressableScale,
+  AnimatedScreenTransition,
   assignFarmerOfferToOrder,
   BUYER_COLORS,
   BUYER_TRANSLATIONS,
@@ -22,6 +26,7 @@ import {
   fetchReviews,
   FloatingAiButton,
   HarvestListing,
+  HelplineFaqModal,
   Language,
   markBuyerOrderDelivered,
   OrderReview,
@@ -55,6 +60,7 @@ export default function App() {
   const [dismissedAlertKey, setDismissedAlertKey] = useState('');
   const [listening, setListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [caption, setCaption] = useState<string>(BUYER_TRANSLATIONS.bn.ai.greeting);
 
   const b = BUYER_TRANSLATIONS[lang];
@@ -306,34 +312,38 @@ export default function App() {
 
   if (auth.status === 'loading') {
     return (
-      <SafeAreaView style={styles.safeArea}>
-        <StatusBar barStyle="dark-content" />
-        <View style={styles.loadingWrap}>
-          <ActivityIndicator size="large" color={BUYER_COLORS.navy} />
-          <Text style={styles.loadingText}>
-            {lang === 'bn' ? 'সেশন যাচাই হচ্ছে...' : 'Checking session...'}
-          </Text>
-        </View>
-      </SafeAreaView>
+      <SafeAreaProvider>
+        <SafeAreaView edges={['top', 'bottom', 'left', 'right']} style={styles.safeArea}>
+          <StatusBar barStyle="dark-content" />
+          <View style={styles.loadingWrap}>
+            <ActivityIndicator size="large" color={BUYER_COLORS.navy} />
+            <Text style={styles.loadingText}>
+              {lang === 'bn' ? 'সেশন যাচাই হচ্ছে...' : 'Checking session...'}
+            </Text>
+          </View>
+        </SafeAreaView>
+      </SafeAreaProvider>
     );
   }
 
   if (auth.status !== 'authenticated') {
     return (
-      <SafeAreaView style={styles.safeArea}>
-        <StatusBar barStyle="dark-content" />
-        <BuyerAuthScreen
-          lang={lang}
-          isConfigured={auth.isConfigured}
-          submitting={auth.submitting}
-          authError={auth.error}
-          authNotice={auth.notice}
-          onChangeLang={handleChangeLang}
-          onSignIn={auth.signIn}
-          onSignUp={auth.signUp}
-          onClearFeedback={auth.clearFeedback}
-        />
-      </SafeAreaView>
+      <SafeAreaProvider>
+        <SafeAreaView edges={['top', 'bottom', 'left', 'right']} style={styles.safeArea}>
+          <StatusBar barStyle="dark-content" />
+          <BuyerAuthScreen
+            lang={lang}
+            isConfigured={auth.isConfigured}
+            submitting={auth.submitting}
+            authError={auth.error}
+            authNotice={auth.notice}
+            onChangeLang={handleChangeLang}
+            onSignIn={auth.signIn}
+            onSignUp={auth.signUp}
+            onClearFeedback={auth.clearFeedback}
+          />
+        </SafeAreaView>
+      </SafeAreaProvider>
     );
   }
 
@@ -375,8 +385,13 @@ export default function App() {
   })();
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="dark-content" />
+    <SafeAreaProvider>
+      <SafeAreaView edges={['top', 'bottom', 'left', 'right']} style={styles.safeArea}>
+        <StatusBar barStyle="dark-content" />
+        <KeyboardAvoidingView
+          style={styles.flex}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
 
       {awaitingMatch && awaitingMatch.key !== dismissedAlertKey ? (
         <View style={styles.matchAlertBar}>
@@ -408,6 +423,7 @@ export default function App() {
       ) : null}
 
       <View style={styles.content}>
+        <AnimatedScreenTransition transitionKey={`${buyerTab}-${buyerOrderFlow}`}>
         {buyerTab === 'home' && (
           <BuyerHomeScreen
             lang={lang}
@@ -469,6 +485,15 @@ export default function App() {
             }}
           />
         )}
+        </AnimatedScreenTransition>
+
+        <AnimatedPressableScale
+          style={styles.helpFab}
+          onPress={() => setHelpOpen(true)}
+          accessibilityLabel={lang === 'bn' ? 'হেল্পলাইন ও প্রশ্ন' : 'Helpline & FAQ'}
+        >
+          <Headphones color={BUYER_COLORS.navy} size={18} strokeWidth={2.3} />
+        </AnimatedPressableScale>
 
         <FloatingAiButton
           lang={lang}
@@ -497,7 +522,18 @@ export default function App() {
           setBuyerTab(tab);
         }}
       />
-    </SafeAreaView>
+
+      <HelplineFaqModal
+        visible={helpOpen}
+        role="buyer"
+        lang={lang}
+        userName={auth.profile?.fullName}
+        onClose={() => setHelpOpen(false)}
+        onSpeak={(text) => handleToggleSpeak(text)}
+      />
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    </SafeAreaProvider>
   );
 }
 
@@ -505,7 +541,9 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: BUYER_COLORS.bg,
-    paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight ?? 24) : 0,
+  },
+  flex: {
+    flex: 1,
   },
   content: {
     flex: 1,
@@ -554,5 +592,23 @@ const styles = StyleSheet.create({
     color: '#052E16',
     fontSize: 12,
     fontWeight: '800',
+  },
+  helpFab: {
+    position: 'absolute',
+    left: 16,
+    bottom: 14,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.12,
+    shadowRadius: 12,
+    elevation: 5,
   },
 });

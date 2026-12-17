@@ -10,6 +10,7 @@ import {
   UserRole,
 } from '../types';
 import { generateLotQrData, getCanonicalOrderKey } from './qrService';
+import { uploadProducePhoto } from './storageService';
 
 type DbOrderRow = {
   id: string;
@@ -99,6 +100,7 @@ type DbHarvestRow = {
   price_per_kg: number;
   farmer_name: string;
   farmer_name_bn: string;
+  photo_url?: string | null;
   created_at?: string;
 };
 
@@ -209,6 +211,7 @@ function mapHarvestRow(row: DbHarvestRow): HarvestListing {
     pricePerKg: row.price_per_kg,
     farmerName: row.farmer_name || 'Farmer',
     farmerNameBn: row.farmer_name_bn || 'কৃষক',
+    photoUrl: row.photo_url ?? null,
     createdAt: row.created_at,
   };
 }
@@ -342,8 +345,21 @@ export async function fetchHarvests(
 
 export async function createHarvestListing(
   harvest: HarvestListing
-): Promise<void> {
+): Promise<string | null> {
   const client = requireSupabase('farmer');
+  let uploadedPhotoUrl: string | null = null;
+  if (harvest.photoUrl) {
+    try {
+      uploadedPhotoUrl = await uploadProducePhoto(
+        'farmer',
+        harvest.photoUrl,
+        harvest.id
+      );
+    } catch {
+      uploadedPhotoUrl = null;
+    }
+  }
+
   const { error } = await client.from('harvests').insert({
     id: harvest.id,
     product_id: harvest.productId,
@@ -353,8 +369,10 @@ export async function createHarvestListing(
     price_per_kg: harvest.pricePerKg,
     farmer_name: harvest.farmerName,
     farmer_name_bn: harvest.farmerNameBn,
+    photo_url: uploadedPhotoUrl,
   });
   if (error) throw error;
+  return uploadedPhotoUrl;
 }
 
 export async function deleteHarvestListing(harvestId: string): Promise<void> {

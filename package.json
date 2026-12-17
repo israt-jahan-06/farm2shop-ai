@@ -17,6 +17,9 @@
     "buyer:web": "npm run web --workspace=@krishi/buyer",
     "rider:web": "npm run web --workspace=@krishi/rider",
     "build": "turbo run build",
+    "build:apk:farmer": "cd apps/farmer && npx eas-cli@latest build -p android --profile apk",
+    "build:apk:buyer": "cd apps/buyer && npx eas-cli@latest build -p android --profile apk",
+    "build:apk:rider": "cd apps/rider && npx eas-cli@latest build -p android --profile apk",
     "lint": "turbo run lint",
     "typecheck": "turbo run typecheck"
   },

@@ -1,15 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
   Linking,
   Platform,
-  SafeAreaView,
   StatusBar,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import {
+  AnimatedScreenTransition,
   COLORS,
   completeFarmerHandover,
   createHarvestListing,
@@ -28,6 +30,7 @@ import {
   speakText,
   stopListening,
   stopSpeaking,
+  submitHelplineQuery,
   submitReview,
   subscribeToTableChanges,
   SUPPORT_PHONE,
@@ -144,7 +147,8 @@ export default function App() {
               pricePerKg: h.pricePerKg,
               quote: `${h.kg} kg ${h.crop}`,
               quoteBn: `${formatFarmerNumber(h.kg, 'bn')} কেজি ${h.cropBn}`,
-              hasPhoto: false,
+              hasPhoto: Boolean(h.photoUrl),
+              photoUri: h.photoUrl ?? undefined,
               listedAt: h.createdAt ?? new Date().toISOString(),
             }))
           );
@@ -244,6 +248,14 @@ export default function App() {
       pricePerKg: harvest.pricePerKg,
       farmerName,
       farmerNameBn: farmerName,
+      photoUrl: harvest.photoUri ?? null,
+    }).then((publicUrl) => {
+      if (!publicUrl) return;
+      setListedHarvests((prev) =>
+        prev.map((h) =>
+          h.id === harvest.id ? { ...h, hasPhoto: true, photoUri: publicUrl } : h
+        )
+      );
     });
     const kgStr = formatFarmerNumber(harvest.kg, lang);
     const cropStr = lang === 'bn' ? harvest.cropBn : harvest.crop;
@@ -362,6 +374,16 @@ export default function App() {
             pricePerKg: newHarvest.pricePerKg,
             farmerName,
             farmerNameBn: farmerName,
+            photoUrl: newHarvest.photoUri ?? null,
+          }).then((publicUrl) => {
+            if (!publicUrl) return;
+            setListedHarvests((prev) =>
+              prev.map((h) =>
+                h.id === newHarvest.id
+                  ? { ...h, hasPhoto: true, photoUri: publicUrl }
+                  : h
+              )
+            );
           });
           setView('home');
           break;
@@ -636,11 +658,16 @@ export default function App() {
           moneyTab,
           orderPrepared,
           handoverDone,
-          disputeSubmitted,
+          agentHistory,
+      disputeSubmitted,
           pendingFollowUp,
           pendingConfirmation,
           orders,
           listedHarvests,
+          recentTurns: agentHistory.slice(0, 4).map((t) => ({
+            transcript: t.transcript,
+            reply: t.reply,
+          })),
         };
 
         const plan = await planFarmerAgentActions(cleaned, snapshot);
@@ -678,6 +705,18 @@ export default function App() {
         };
 
         setAgentHistory((prev) => [turn, ...prev].slice(0, 12));
+
+        if (view === 'help' || executedRecords.some((r) => r.action.type === 'submit_dispute')) {
+          void submitHelplineQuery({
+            role: 'farmer',
+            userName: farmerName,
+            question: cleaned,
+            answer: plan.reply,
+            lang: replyLang,
+            isDispute: executedRecords.some((r) => r.action.type === 'submit_dispute'),
+          });
+        }
+
         const shouldAutoListen = Boolean(
           plan.pendingConfirmation || plan.nextFollowUp
         );
@@ -687,6 +726,7 @@ export default function App() {
       }
     },
     [
+      agentHistory,
       disputeSubmitted,
       farmerName,
       handoverDone,
@@ -900,35 +940,39 @@ export default function App() {
 
   if (auth.status === 'loading') {
     return (
-      <SafeAreaView style={styles.safeArea}>
-        <StatusBar barStyle="dark-content" />
-        <View style={styles.loadingWrap}>
-          <ActivityIndicator size="large" color={COLORS.primaryDark} />
-          <Text style={styles.loadingText}>
-            {lang === 'bn' ? 'সেশন যাচাই হচ্ছে...' : 'Checking session...'}
-          </Text>
-        </View>
-      </SafeAreaView>
+      <SafeAreaProvider>
+        <SafeAreaView edges={['top', 'bottom', 'left', 'right']} style={styles.safeArea}>
+          <StatusBar barStyle="dark-content" />
+          <View style={styles.loadingWrap}>
+            <ActivityIndicator size="large" color={COLORS.primaryDark} />
+            <Text style={styles.loadingText}>
+              {lang === 'bn' ? 'সেশন যাচাই হচ্ছে...' : 'Checking session...'}
+            </Text>
+          </View>
+        </SafeAreaView>
+      </SafeAreaProvider>
     );
   }
 
   if (auth.status !== 'authenticated') {
     return (
-      <SafeAreaView style={styles.safeArea}>
-        <StatusBar barStyle="dark-content" />
-        <VoiceRegistrationScreen
-          lang={lang}
-          isConfigured={auth.isConfigured}
-          submitting={auth.submitting}
-          authError={auth.error}
-          authNotice={auth.notice}
-          onChangeLang={handleChangeLang}
-          onSpeak={handleToggleSpeak}
-          onSignIn={auth.signIn}
-          onSignUp={auth.signUp}
-          onClearFeedback={auth.clearFeedback}
-        />
-      </SafeAreaView>
+      <SafeAreaProvider>
+        <SafeAreaView edges={['top', 'bottom', 'left', 'right']} style={styles.safeArea}>
+          <StatusBar barStyle="dark-content" />
+          <VoiceRegistrationScreen
+            lang={lang}
+            isConfigured={auth.isConfigured}
+            submitting={auth.submitting}
+            authError={auth.error}
+            authNotice={auth.notice}
+            onChangeLang={handleChangeLang}
+            onSpeak={handleToggleSpeak}
+            onSignIn={auth.signIn}
+            onSignUp={auth.signUp}
+            onClearFeedback={auth.clearFeedback}
+          />
+        </SafeAreaView>
+      </SafeAreaProvider>
     );
   }
 
@@ -936,10 +980,16 @@ export default function App() {
   const latestTurn = agentHistory[0];
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="dark-content" />
+    <SafeAreaProvider>
+      <SafeAreaView edges={['top', 'bottom', 'left', 'right']} style={styles.safeArea}>
+        <StatusBar barStyle="dark-content" />
+        <KeyboardAvoidingView
+          style={styles.flex}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
 
       <View style={styles.content}>
+        <AnimatedScreenTransition transitionKey={view}>
         {view === 'home' && (
           <HomeScreen
             lang={lang}
@@ -1031,6 +1081,7 @@ export default function App() {
         {view === 'help' && (
           <HelpScreen
             lang={lang}
+            farmerName={farmerName}
             listening={voice.isListening}
             isSpeaking={isSpeaking}
             caption={caption}
@@ -1044,6 +1095,7 @@ export default function App() {
             onVoicePress={handleVoicePress}
           />
         )}
+        </AnimatedScreenTransition>
       </View>
 
       <VoiceAgentModal
@@ -1074,7 +1126,9 @@ export default function App() {
         onNavigate={handleNavigateTab}
         onVoicePress={handleVoicePress}
       />
-    </SafeAreaView>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    </SafeAreaProvider>
   );
 }
 
@@ -1082,7 +1136,9 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: COLORS.bg,
-    paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight ?? 24) : 0,
+  },
+  flex: {
+    flex: 1,
   },
   content: {
     flex: 1,

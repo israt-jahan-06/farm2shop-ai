@@ -148,6 +148,7 @@ export type FarmerMatch = {
   kg: number;
   pricePerKg: number;
   selected: boolean;
+  photoUrl?: string | null;
 };
 
 export type HarvestListing = {
@@ -159,6 +160,7 @@ export type HarvestListing = {
   pricePerKg: number;
   farmerName: string;
   farmerNameBn: string;
+  photoUrl?: string | null;
   createdAt?: string;
 };
 

@@ -100,7 +100,7 @@ const styles = StyleSheet.create({
     backgroundColor: RIDER_COLORS.surface,
     borderTopWidth: 1,
     borderTopColor: RIDER_COLORS.border,
-    paddingBottom: Platform.OS === 'ios' ? 18 : 8,
+    paddingBottom: Platform.OS === 'ios' ? 4 : 6,
   },
   voiceBarWrap: {
     paddingHorizontal: 16,

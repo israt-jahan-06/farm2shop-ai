@@ -1,21 +1,42 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Animated,
   Easing,
   Linking,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { Check, CheckCircle2, Headphones, Mic, Volume2 } from 'lucide-react-native';
 import {
+  Check,
+  CheckCircle2,
+  Headphones,
+  MessageCircleQuestion,
+  Mic,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Volume2,
+} from 'lucide-react-native';
+import {
+  AnimatedCardEntrance,
+  AnimatedPressableScale,
+  AnimatedWaveBars,
   cardShadow,
   COLORS,
+  FaqEntry,
+  fetchFixedFaqs,
+  fetchSampledPastQuestions,
+  HelplineQueryRecord,
   Language,
+  matchFaqAnswer,
+  submitHelplineQuery,
+  subscribeToHelplineUpdates,
   SUPPORT_PHONE,
-  TRANSLATIONS,
 } from '@krishi/shared';
 import { ExecutedActionRecord } from '../agent/types';
 import { ScreenHeader } from '../components/ScreenHeader';
@@ -23,6 +44,7 @@ import { FARMER_COPY } from '../farmerContent';
 
 type HelpScreenProps = {
   lang: Language;
+  farmerName?: string;
   listening: boolean;
   isSpeaking: boolean;
   caption: string;
@@ -38,6 +60,7 @@ type HelpScreenProps = {
 
 export function HelpScreen({
   lang,
+  farmerName,
   listening,
   isSpeaking,
   caption,
@@ -51,10 +74,46 @@ export function HelpScreen({
   onVoicePress,
 }: HelpScreenProps) {
   const vs = FARMER_COPY[lang].help;
-  const faqTopics = TRANSLATIONS[lang].help.topics;
 
-  const [selectedTopicNum, setSelectedTopicNum] = useState<number | null>(null);
+  const [fixedFaqs, setFixedFaqs] = useState<FaqEntry[]>([]);
+  const [pastQuestions, setPastQuestions] = useState<HelplineQueryRecord[]>([]);
+  const [loadingFaq, setLoadingFaq] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedQuestion, setSelectedQuestion] = useState<string | null>(null);
+  const [selectedAnswer, setSelectedAnswer] = useState<string | null>(null);
+  const [questionInput, setQuestionInput] = useState('');
+  const [submittingQuestion, setSubmittingQuestion] = useState(false);
   const [pulseAnim] = useState(() => new Animated.Value(1));
+
+  const loadHelplineData = useCallback(async () => {
+    const [faqs, sampled] = await Promise.all([
+      fetchFixedFaqs('farmer'),
+      fetchSampledPastQuestions('farmer', 5),
+    ]);
+    setFixedFaqs(faqs);
+    setPastQuestions(sampled);
+    setLoadingFaq(false);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([fetchFixedFaqs('farmer'), fetchSampledPastQuestions('farmer', 5)])
+      .then(([faqs, sampled]) => {
+        if (!active) return;
+        setFixedFaqs(faqs);
+        setPastQuestions(sampled);
+      })
+      .finally(() => {
+        if (active) setLoadingFaq(false);
+      });
+    const unsub = subscribeToHelplineUpdates('farmer', () => {
+      void loadHelplineData();
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [loadHelplineData]);
 
   useEffect(() => {
     if (!listening) {
@@ -82,18 +141,44 @@ export function HelpScreen({
     return () => loop.stop();
   }, [listening, pulseAnim]);
 
-  const activeTopic =
-    selectedTopicNum !== null
-      ? faqTopics.find((t) => t.num === selectedTopicNum)
-      : undefined;
+  const handleAskHelpline = async () => {
+    const trimmed = questionInput.trim();
+    if (!trimmed || submittingQuestion) return;
+    setSubmittingQuestion(true);
+    try {
+      const matched = matchFaqAnswer(trimmed, fixedFaqs, lang);
+      const reply =
+        matched ||
+        (lang === 'bn'
+          ? 'আপনার প্রশ্নটি হেল্পলাইনে জমা হয়েছে। আমাদের সহায়তা দল দ্রুত উত্তর দেবে অথবা সরাসরি কল করতে পারেন।'
+          : 'Your question has been logged with the helpline. Our support team will follow up shortly, or you can call support directly.');
 
-  const displayedQuote = activeTopic
-    ? activeTopic.label
+      await submitHelplineQuery({
+        role: 'farmer',
+        userName: farmerName,
+        question: trimmed,
+        answer: reply,
+        lang,
+      });
+
+      setSelectedId(null);
+      setSelectedQuestion(trimmed);
+      setSelectedAnswer(reply);
+      setQuestionInput('');
+      onSpeak(reply);
+      void loadHelplineData();
+    } finally {
+      setSubmittingQuestion(false);
+    }
+  };
+
+  const displayedQuote = selectedQuestion
+    ? selectedQuestion
     : lastTranscript
       ? `“${lastTranscript}”`
       : vs.youSaidQuote;
-  const displayedReply = activeTopic
-    ? activeTopic.answer
+  const displayedReply = selectedAnswer
+    ? selectedAnswer
     : caption || (disputeSubmitted ? vs.disputeDone : vs.replyText);
 
   return (
@@ -119,11 +204,7 @@ export function HelpScreen({
           onPress={onVoicePress}
         >
           <View style={styles.waveRow}>
-            <View style={styles.barsGroup}>
-              <View style={[styles.bar, { height: listening ? 20 : 14 }]} />
-              <View style={[styles.bar, { height: listening ? 32 : 24 }]} />
-              <View style={[styles.bar, { height: listening ? 24 : 18 }]} />
-            </View>
+            <AnimatedWaveBars active={listening || isSpeaking} color={COLORS.primaryDark} />
 
             <View style={styles.micRingWrap}>
               <Animated.View
@@ -143,11 +224,7 @@ export function HelpScreen({
               </View>
             </View>
 
-            <View style={styles.barsGroup}>
-              <View style={[styles.bar, { height: listening ? 24 : 18 }]} />
-              <View style={[styles.bar, { height: listening ? 32 : 24 }]} />
-              <View style={[styles.bar, { height: listening ? 20 : 14 }]} />
-            </View>
+            <AnimatedWaveBars active={listening || isSpeaking} color={COLORS.primaryDark} />
           </View>
 
           <Text style={styles.speakPrompt}>
@@ -155,14 +232,48 @@ export function HelpScreen({
           </Text>
         </TouchableOpacity>
 
+        {/* Ask Helpline Input */}
+        <AnimatedCardEntrance index={0}>
+          <View style={styles.askRow}>
+            <TextInput
+              value={questionInput}
+              onChangeText={setQuestionInput}
+              placeholder={
+                lang === 'bn'
+                  ? 'হেল্পলাইনে প্রশ্ন লিখুন...'
+                  : 'Type a question for helpline...'
+              }
+              placeholderTextColor={COLORS.textMuted}
+              style={styles.askInput}
+              returnKeyType="send"
+              onSubmitEditing={() => void handleAskHelpline()}
+            />
+            <AnimatedPressableScale
+              onPress={() => void handleAskHelpline()}
+              disabled={submittingQuestion || !questionInput.trim()}
+              style={[
+                styles.askSendBtn,
+                (!questionInput.trim() || submittingQuestion) &&
+                  styles.askSendBtnDisabled,
+              ]}
+            >
+              {submittingQuestion ? (
+                <ActivityIndicator size="small" color={COLORS.white} />
+              ) : (
+                <Send color={COLORS.white} size={17} strokeWidth={2.3} />
+              )}
+            </AnimatedPressableScale>
+          </View>
+        </AnimatedCardEntrance>
+
         {/* You Said Card */}
-        <View style={styles.youSaidCard}>
+        <AnimatedCardEntrance index={1} style={styles.youSaidCard}>
           <Text style={styles.youSaidLabel}>{vs.youSaidLabel}</Text>
           <Text style={styles.youSaidQuote}>{displayedQuote}</Text>
-        </View>
+        </AnimatedCardEntrance>
 
         {/* Ankur Reply Card in Soft Sage */}
-        <View style={styles.replyCard}>
+        <AnimatedCardEntrance index={2} style={styles.replyCard}>
           <View style={styles.replyHeader}>
             <Text style={styles.replyLabel}>{vs.replyLabel}</Text>
             <TouchableOpacity onPress={() => onSpeak(displayedReply)}>
@@ -171,7 +282,7 @@ export function HelpScreen({
           </View>
           <Text style={styles.replyText}>{displayedReply}</Text>
 
-          {!activeTopic && lastActions.length > 0 ? (
+          {!selectedId && lastActions.length > 0 ? (
             <View style={styles.agentActionsList}>
               {lastActions.map((item) => (
                 <View key={item.id} style={styles.agentActionRow}>
@@ -185,18 +296,30 @@ export function HelpScreen({
               ))}
             </View>
           ) : null}
-        </View>
+        </AnimatedCardEntrance>
 
         {/* Dispute & Human Support Actions */}
-        <TouchableOpacity
-          activeOpacity={0.86}
+        <AnimatedPressableScale
           style={[
             styles.primaryBtn,
             disputeSubmitted && styles.primaryBtnDone,
           ]}
           onPress={() => {
-            setSelectedTopicNum(null);
+            setSelectedId(null);
+            setSelectedQuestion(null);
+            setSelectedAnswer(null);
             onSubmitDispute();
+            void submitHelplineQuery({
+              role: 'farmer',
+              userName: farmerName,
+              question:
+                lang === 'bn'
+                  ? 'ওজন বা মান সংক্রান্ত অভিযোগ জমা দেওয়া হয়েছে'
+                  : 'Submitted weight or quality dispute',
+              answer: vs.disputeDone,
+              lang,
+              isDispute: true,
+            }).then(() => void loadHelplineData());
             onSpeak(vs.disputeDone);
           }}
         >
@@ -204,50 +327,141 @@ export function HelpScreen({
           <Text style={styles.primaryBtnText}>
             {disputeSubmitted ? vs.disputeDoneCta : vs.disputeCta}
           </Text>
-        </TouchableOpacity>
+        </AnimatedPressableScale>
 
-        <TouchableOpacity
-          activeOpacity={0.84}
+        <AnimatedPressableScale
           style={styles.humanBtn}
           onPress={() => Linking.openURL(`tel:${SUPPORT_PHONE}`)}
         >
           <Headphones color={COLORS.primaryDark} size={18} strokeWidth={2.2} />
           <Text style={styles.humanBtnText}>{vs.humanCta}</Text>
-        </TouchableOpacity>
+        </AnimatedPressableScale>
 
-        {/* Quick FAQ Topics preserved from previous design */}
+        {/* Fixed FAQ Topics from Supabase */}
         <View style={styles.faqSection}>
-          <Text style={styles.faqTitle}>{vs.faqTitle}</Text>
+          <View style={styles.faqHeaderRow}>
+            <Text style={styles.faqTitle}>{vs.faqTitle}</Text>
+            {loadingFaq ? (
+              <ActivityIndicator size="small" color={COLORS.primaryDark} />
+            ) : null}
+          </View>
           <View style={styles.faqList}>
-            {faqTopics.map((topic) => {
-              const selected = selectedTopicNum === topic.num;
+            {fixedFaqs.map((faq, idx) => {
+              const label = lang === 'bn' ? faq.questionBn : faq.questionEn;
+              const answer = lang === 'bn' ? faq.answerBn : faq.answerEn;
+              const selected = selectedId === faq.id;
               return (
-                <TouchableOpacity
-                  key={topic.num}
-                  activeOpacity={0.82}
-                  style={[styles.faqChip, selected && styles.faqChipSelected]}
-                  onPress={() => {
-                    setSelectedTopicNum(topic.num);
-                    onSpeak(topic.answer);
-                  }}
-                >
-                  <Text
-                    style={[
-                      styles.faqChipText,
-                      selected && styles.faqChipTextSelected,
-                    ]}
+                <AnimatedCardEntrance key={faq.id} index={idx}>
+                  <AnimatedPressableScale
+                    style={[styles.faqChip, selected && styles.faqChipSelected]}
+                    onPress={() => {
+                      setSelectedId(faq.id);
+                      setSelectedQuestion(label);
+                      setSelectedAnswer(answer);
+                      onSpeak(answer);
+                    }}
                   >
-                    {topic.label}
-                  </Text>
-                  <Volume2
-                    color={selected ? COLORS.white : COLORS.primaryDark}
-                    size={16}
-                    strokeWidth={2.2}
-                  />
-                </TouchableOpacity>
+                    <Text
+                      style={[
+                        styles.faqChipText,
+                        selected && styles.faqChipTextSelected,
+                      ]}
+                    >
+                      {label}
+                    </Text>
+                    <Volume2
+                      color={selected ? COLORS.white : COLORS.primaryDark}
+                      size={16}
+                      strokeWidth={2.2}
+                    />
+                  </AnimatedPressableScale>
+                </AnimatedCardEntrance>
               );
             })}
           </View>
+        </View>
+
+        {/* Sampled Previously Asked Questions from Supabase */}
+        <View style={styles.faqSection}>
+          <View style={styles.faqHeaderRow}>
+            <View style={styles.sampledTitleRow}>
+              <Sparkles color={COLORS.primaryDark} size={15} strokeWidth={2.2} />
+              <Text style={styles.faqTitle}>
+                {lang === 'bn'
+                  ? 'পূর্বে জিজ্ঞাসিত প্রশ্ন (লাইভ নমুনা)'
+                  : 'Previously Asked Questions'}
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => void loadHelplineData()}
+              style={styles.refreshBtn}
+            >
+              <RefreshCw color={COLORS.primaryDark} size={15} strokeWidth={2.2} />
+            </TouchableOpacity>
+          </View>
+
+          {pastQuestions.length === 0 ? (
+            <View style={styles.emptySampled}>
+              <MessageCircleQuestion
+                color={COLORS.textMuted}
+                size={18}
+                strokeWidth={2}
+              />
+              <Text style={styles.emptySampledText}>
+                {lang === 'bn'
+                  ? 'এখনও কোনো পূর্ববর্তী প্রশ্ন নেই — উপরের বক্সে আপনার প্রশ্ন লিখুন!'
+                  : 'No previous questions yet — ask a question above!'}
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.faqList}>
+              {pastQuestions.map((item, idx) => {
+                const selected = selectedId === item.id;
+                return (
+                  <AnimatedCardEntrance key={item.id} index={idx}>
+                    <AnimatedPressableScale
+                      style={[
+                        styles.pastChip,
+                        selected && styles.faqChipSelected,
+                      ]}
+                      onPress={() => {
+                        setSelectedId(item.id);
+                        setSelectedQuestion(item.question);
+                        setSelectedAnswer(item.answer);
+                        onSpeak(item.answer);
+                      }}
+                    >
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <Text
+                          style={[
+                            styles.faqChipText,
+                            selected && styles.faqChipTextSelected,
+                          ]}
+                        >
+                          {item.question}
+                        </Text>
+                        {item.userName ? (
+                          <Text
+                            style={[
+                              styles.pastMeta,
+                              selected && styles.faqChipTextSelected,
+                            ]}
+                          >
+                            {item.userName}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <Volume2
+                        color={selected ? COLORS.white : COLORS.primaryDark}
+                        size={16}
+                        strokeWidth={2.2}
+                      />
+                    </AnimatedPressableScale>
+                  </AnimatedCardEntrance>
+                );
+              })}
+            </View>
+          )}
         </View>
       </ScrollView>
     </View>
@@ -435,5 +649,80 @@ const styles = StyleSheet.create({
   },
   faqChipTextSelected: {
     color: COLORS.white,
+  },
+  askRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  askInput: {
+    flex: 1,
+    backgroundColor: COLORS.surface,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#DDE7DF',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 14,
+    color: COLORS.text,
+    ...cardShadow,
+  },
+  askSendBtn: {
+    width: 46,
+    height: 46,
+    borderRadius: 16,
+    backgroundColor: COLORS.primaryDark,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...cardShadow,
+  },
+  askSendBtnDisabled: {
+    opacity: 0.45,
+  },
+  faqHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  sampledTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  refreshBtn: {
+    padding: 6,
+    borderRadius: 10,
+    backgroundColor: COLORS.surface,
+    ...cardShadow,
+  },
+  pastChip: {
+    backgroundColor: '#F3FAF5',
+    borderRadius: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    borderWidth: 1,
+    borderColor: '#D6EBDD',
+  },
+  pastMeta: {
+    fontSize: 11,
+    color: COLORS.textMuted,
+  },
+  emptySampled: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: COLORS.surface,
+    borderRadius: 14,
+    padding: 14,
+    ...cardShadow,
+  },
+  emptySampledText: {
+    flex: 1,
+    fontSize: 13,
+    color: COLORS.textMuted,
   },
 });

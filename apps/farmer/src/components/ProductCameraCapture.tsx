@@ -7,6 +7,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import { Camera, ImagePlus, SkipForward, X } from 'lucide-react-native';
 import { COLORS, Language } from '@krishi/shared';
@@ -42,7 +43,9 @@ export function ProductCameraCapture({
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [nativePermission, requestNativePermission] = useCameraPermissions();
 
+  const nativeCameraRef = useRef<CameraView | null>(null);
   const videoRef = useRef<WebVideoElementLike | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<WebStreamLike | null>(null);
@@ -64,6 +67,14 @@ export function ProductCameraCapture({
       videoRef.current.srcObject = null;
     }
   }, []);
+
+  // Request native camera permission automatically when camera card opens
+  useEffect(() => {
+    if (!visible || Platform.OS === 'web') return;
+    if (!nativePermission?.granted && nativePermission?.canAskAgain !== false) {
+      void requestNativePermission();
+    }
+  }, [visible, nativePermission?.granted, nativePermission?.canAskAgain, requestNativePermission]);
 
   useEffect(() => {
     if (!visible || Platform.OS !== 'web') {
@@ -165,26 +176,51 @@ export function ProductCameraCapture({
       return;
     }
 
+    // Native in-app CameraView capture (stays inside app, never exits to external camera)
     setBusy(true);
     try {
-      const perm = await ImagePicker.requestCameraPermissionsAsync();
-      if (!perm.granted) {
-        await handleOpenFileOrNativeGallery();
-        return;
+      if (!nativePermission?.granted) {
+        const granted = await requestNativePermission();
+        if (!granted.granted) {
+          setCameraError(
+            lang === 'bn'
+              ? 'ক্যামেরার অনুমতি পাওয়া যায়নি। গ্যালারি থেকে ছবি দিন।'
+              : 'Camera permission denied. Choose a photo from Gallery.'
+          );
+          return;
+        }
       }
-      const res = await ImagePicker.launchCameraAsync({
-        mediaTypes: ['images'],
-        quality: 0.75,
-      });
-      if (!res.canceled && res.assets[0]?.uri) {
-        onCaptured(res.assets[0].uri);
+      const cam = nativeCameraRef.current;
+      if (cam) {
+        const photo = await cam.takePictureAsync({ quality: 0.75 });
+        if (photo?.uri) {
+          setCameraError(null);
+          onCaptured(photo.uri);
+          return;
+        }
       }
+      setCameraError(
+        lang === 'bn'
+          ? 'ছবি তোলা যায়নি, আবার চেষ্টা করুন বা গ্যালারি ব্যবহার করুন।'
+          : 'Could not capture photo. Try again or use Gallery.'
+      );
     } catch {
-      await handleOpenFileOrNativeGallery();
+      setCameraError(
+        lang === 'bn'
+          ? 'ক্যামেরা থেকে ছবি তোলা যায়নি। গ্যালারি ব্যবহার করুন।'
+          : 'Camera capture failed. Please use Gallery.'
+      );
     } finally {
       setBusy(false);
     }
-  }, [cameraReady, handleOpenFileOrNativeGallery, onCaptured, stopWebCamera]);
+  }, [
+    cameraReady,
+    lang,
+    nativePermission,
+    onCaptured,
+    requestNativePermission,
+    stopWebCamera,
+  ]);
 
   useEffect(() => {
     if (!visible) return;
@@ -271,17 +307,29 @@ export function ProductCameraCapture({
             },
           })}
         </View>
+      ) : nativePermission?.granted ? (
+        <View style={styles.previewFrame}>
+          <CameraView
+            ref={nativeCameraRef}
+            style={styles.nativeCamera}
+            facing="back"
+          />
+        </View>
       ) : (
         <View style={styles.nativePreviewBox}>
           <Camera color={COLORS.primaryDark} size={32} strokeWidth={2} />
           <Text style={styles.placeholderText}>
             {cameraError ||
               (lang === 'bn'
-                ? 'ফোনের ক্যামেরা দিয়ে ফসলের ছবি তুলুন'
-                : 'Open device camera to snap your produce')}
+                ? 'ক্যামেরার অনুমতি দিলে এখানে লাইভ প্রিভিউ দেখাবে'
+                : 'Grant camera permission for live preview')}
           </Text>
         </View>
       )}
+
+      {cameraError && Platform.OS !== 'web' && nativePermission?.granted ? (
+        <Text style={styles.errorText}>{cameraError}</Text>
+      ) : null}
 
       <View style={styles.actionsRow}>
         <TouchableOpacity
@@ -378,6 +426,10 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     backgroundColor: COLORS.surfaceMuted,
   },
+  nativeCamera: {
+    width: '100%',
+    height: 200,
+  },
   placeholderBox: {
     height: 130,
     alignItems: 'center',
@@ -399,6 +451,11 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: COLORS.textSecondary,
     textAlign: 'center',
+  },
+  errorText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.danger,
   },
   actionsRow: {
     flexDirection: 'row',

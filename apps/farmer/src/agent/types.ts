@@ -142,6 +142,7 @@ export type FarmerAppSnapshot = {
   pendingConfirmation?: PendingConfirmation | null;
   orders: Order[];
   listedHarvests: ListedHarvest[];
+  recentTurns?: { transcript: string; reply: string }[];
 };
 
 export type AgentPlan = {

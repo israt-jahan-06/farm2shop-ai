@@ -79,7 +79,7 @@ const styles = StyleSheet.create({
     backgroundColor: BUYER_COLORS.surface,
     borderTopWidth: 1,
     borderTopColor: BUYER_COLORS.border,
-    paddingBottom: Platform.OS === 'ios' ? 18 : 10,
+    paddingBottom: Platform.OS === 'ios' ? 6 : 8,
     paddingTop: 10,
     paddingHorizontal: 12,
   },

@@ -16,6 +16,8 @@ import {
   Volume2,
 } from 'lucide-react-native';
 import {
+  AnimatedCardEntrance,
+  AnimatedPressableScale,
   cardShadow,
   COLORS,
   getOrderDisplay,
@@ -135,11 +137,11 @@ export function HomeScreen({
 
       {firstPending && pendingDisplay ? (
         /* Live Pending Order Card */
-        <TouchableOpacity
-          activeOpacity={0.9}
-          style={styles.goldCard}
-          onPress={() => onOpenOrders('new')}
-        >
+        <AnimatedCardEntrance index={0}>
+          <AnimatedPressableScale
+            style={styles.goldCard}
+            onPress={() => onOpenOrders('new')}
+          >
           <View style={styles.goldTopRow}>
             <View style={styles.goldBadge}>
               <Text style={styles.goldBadgeText}>
@@ -191,10 +193,11 @@ export function HomeScreen({
             </View>
             <ArrowRight color={COLORS.text} size={20} strokeWidth={2.3} />
           </View>
-        </TouchableOpacity>
+          </AnimatedPressableScale>
+        </AnimatedCardEntrance>
       ) : (
         /* No Pending New Order: Sell Harvest + Live Earnings Bento */
-        <>
+        <AnimatedCardEntrance index={0}>
           <View style={styles.bentoRow}>
             <TouchableOpacity
               activeOpacity={0.88}
@@ -222,7 +225,7 @@ export function HomeScreen({
               </View>
             </TouchableOpacity>
           </View>
-        </>
+        </AnimatedCardEntrance>
       )}
 
       {latestHarvest ? (
